@@ -1,0 +1,152 @@
+# Dibs
+
+A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figures and merchandise you collect (figures, keychains, acrylic stands, minifigures) and asks before it claims one. You list the series and characters you want. When a posted photo matches, a small card appears with the reply already written ("Sold", or "Sold 1 2" for numbered figures). You can change the text, then send it as a reply to that exact item, or skip and send nothing. Dibs never claims on its own.
+
+## How it works
+
+**No sign-in.** The app opens straight away. What you collect, your API key and the general settings belong to the computer and can be set up before any account exists.
+
+**WhatsApp accounts are linked inside the app.** You can link more than one. Each gets a tab with its own groups, feed and activity, its own practice or live setting, and a Listening switch. An account that is switched off reads nothing and asks nothing; the others carry on. Removing an account deletes its group settings and activity from the computer and leaves your collection and key alone.
+
+**Photos with a price caption.** Sellers post a photo with the price as the caption. Dibs reads:
+
+- one figure, one price: `650`
+- several numbered figures with a price each: `550/220/650` or `1) 550 2) 220 3) 650`
+- several figures sold together: `2000 for all`
+- a figure crossed out in the photo, which is no longer for sale
+
+For each figure it works out whether it is on your list. The suggested reply names only the wanted numbers that are still available, and it changes if another buyer takes one while the card is up.
+
+**Missed.** If another buyer claims something you wanted before you answered, the item is marked Missed in the feed.
+
+**Replying later.** Skipped a photo, or Dibs never asked about it? Select it in the feed and press "Reply to this photo". The same reply box opens, and nothing is sent until you press Send. It works while the item is still open, listening is on, and you have not already replied to it.
+
+## Where it stands
+
+Built and tested on made-up data:
+
+- The whole flow with practice accounts: lots arrive in demo groups, photos and captions are checked against your list, the card asks, and your answer is recorded.
+- Your list: series, specific characters, look-alikes to ignore, how sure Dibs must be before it interrupts you. Import and export as a file to share with friends.
+- Several linked accounts at once, each listening or not.
+- Per-group settings: which groups to watch, the claim word for each, the words other buyers use.
+- An activity log of every prompt, answer and send, per account.
+- Light, dark or automatic appearance, under Settings.
+- A choice of who recognises the photos: Claude, OpenAI or Gemini, each with its own API key and a fast, a balanced and a sharpest model.
+- A test runner that measures a vision model on photos you have sorted.
+
+Built, and so far only partly tried for real:
+
+- **Linking a WhatsApp account.** "Link with a QR code" shows a code from WhatsApp, and scanning it with the phone (Linked devices, Link a device) adds the account as a tab. It has been done once with a real account: the account linked, its groups were listed, and a photo posted in a watched group came up as a prompt. The automated tests use a stand-in connection (`tests/core/baileys-transport.test.ts`).
+- **Reading groups.** A linked account reads only the groups you switch on under Groups, and every group starts switched off. Photos posted in those groups from then on go to the service chosen in Settings, with your key. Earlier messages, other chats and groups that are off are never downloaded or sent anywhere.
+- **Posting is switched off.** A linked WhatsApp account can only read. Live mode cannot be chosen for it and the connection refuses to send. Starting the app with `DIBS_WHATSAPP_SEND=1` turns posting on, and that is left for when the reading side has been watched working in a real group.
+
+Dibs connects with [Baileys](https://github.com/WhiskeySockets/Baileys), the way WhatsApp Web does. It is not an official WhatsApp client, and WhatsApp can restrict accounts that use unofficial ones. Dibs does not show the account as online, does not mark messages as read and does not ask for message history.
+
+## Run it
+
+```sh
+npm install
+npm start            # build and open the app
+npm test             # core tests
+npm run test:e2e     # opens the real app and clicks through it
+npm run typecheck
+```
+
+In the app, add the starter pack under "What you collect", add a practice account on the Feed, then press "Run a practice lot".
+
+To watch a real group: save an API key in Settings, press "Link with a QR code" on the Feed, scan it from the phone, then switch the sale group on under Groups.
+
+## Installers
+
+```sh
+npm run dist        # both, into dist/
+npm run dist:mac    # Dibs-<version>-mac.dmg, for Apple silicon and Intel
+npm run dist:win    # Dibs-<version>-windows-setup.exe, 64-bit
+```
+
+Both can be built on a Mac. Neither is signed with a paid developer certificate, so each system asks once before opening a copy that was downloaded:
+
+- **Mac:** open the .dmg and drag Dibs to Applications. The first time, macOS refuses to open it. Go to System Settings, Privacy & Security, scroll to the message about Dibs and press "Open Anyway".
+- **Windows:** run the setup file. SmartScreen says it does not recognise the app: press "More info", then "Run anyway". It installs for the current user and needs no administrator rights.
+
+The Mac build has been opened and run through a practice sale. The Windows build is made on a Mac and has not been run on Windows yet.
+
+The icon is drawn by `npm run icon` into `build/icon.png`.
+
+## Test the vision model on real photos
+
+Save photos from the group into two folders:
+
+```
+my-photos/
+  wanted/    figures you would want to be asked about
+  other/     figures you would not
+```
+
+If the photos are a mixed pile, `python3 -I scripts/labelling-page.py <folder>` builds a page (`label.html` in that folder, from its `manifest.json`) where each photo gets a tick and a note. It saves the answers as `dibs-labels.json`.
+
+A folder inside `wanted/` named after an interest id (`wanted/ff7/`, `wanted/pokemon/`) also checks that the right series was picked. Around 30 of each gives a useful first reading.
+
+```sh
+npm run eval -- my-photos --dry-run                    # lists what would be sent, sends nothing
+ANTHROPIC_API_KEY=... npm run eval -- my-photos        # about $1 per 1,000 busy photos on Haiku
+npx electron scripts/eval-with-app-key.cjs my-photos   # the same, with the key and list saved in the app
+```
+
+Options: `--profile interests.json` (a list exported from the app; the starter pack is used otherwise), `--service openai` or `--service google` (Claude otherwise; the key is read from `OPENAI_API_KEY` or `GEMINI_API_KEY`), `--model claude-sonnet-5-5`, `--limit 20`, `--concurrency 4`. Results are printed and saved as `dibs-eval-report.json` in the folder. The second form takes `--service` too and uses that service's key from the app.
+
+## Who recognises the photos
+
+Settings, "Recognising photos". Pick a service, paste its API key, pick a model.
+
+| Service | Fast | Balanced | Sharpest |
+| --- | --- | --- | --- |
+| Claude | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 |
+| OpenAI | GPT-6 Luna | GPT-6.1 Terra | GPT-6.2 Sol |
+| Gemini | Gemini 3.5 Flash-Lite | Gemini 4 Hydrogen | Gemini 4 Carbon |
+
+Each service keeps its own key and its own choice of model, so switching back and forth loses nothing. Only the chosen service is sent photos. The price on each model card is a rough figure for a thousand busy photos at the list price in December 2026 (`src/core/vision/models.ts`); the two cheaper Gemini models can also be used free within Google's limits.
+
+Claude has been measured on real sale photos: Haiku 5.5 came to about $1.13 per 1,000 photos and around six seconds a photo. OpenAI and Gemini are written from their published API references and tested against stand-in answers (`tests/core/vision-services.test.ts`). They have not yet been run against the real services, so press Check after saving a key, and run the test above with `--service` before relying on one in a sale.
+
+A key is encrypted with the system keychain and stored in the app's data folder: `vision-key.bin` for Claude, `vision-key-openai.bin`, `vision-key-google.bin`. It is saved once and used for every account linked on that computer. Each person uses their own keys.
+
+## How claiming is kept safe
+
+- Reading and sending are separate halves of the WhatsApp connection. The part that watches groups cannot send.
+- For a real WhatsApp account the sending half is off unless the app is started with `DIBS_WHATSAPP_SEND=1`.
+- A send needs a one-use approval that only pressing Send (or Enter in the reply box) can create. It carries the exact text you saw, is tied to one item on one account, and expires with the prompt.
+- Switching an account's listening off closes whatever it was asking, so a stale card cannot be answered.
+- Before sending, Dibs checks again that the item is still there and unclaimed, and that the daily limit has not been reached.
+- Every account starts in practice mode, where saying yes is recorded and nothing is sent.
+- A test fails if any other file starts calling the send or approve functions (`tests/core/send-path.test.ts`).
+
+## Layout
+
+```
+src/core/       rules with no Electron in them: engine, approval, interests, vision, mock group
+src/whatsapp/   the WhatsApp connection (Baileys) and QR linking
+src/main/       Electron main process: storage, windows, IPC
+src/renderer/   the two windows (main app and prompt card)
+src/eval/       vision test runner
+scripts/        the photo labelling page
+tests/core/     Vitest
+tests/e2e/      Playwright driving the built app
+```
+
+Settings for development: `DIBS_USER_DATA` (data folder), `DIBS_PRACTICE_SPEED` (speed up practice lots), `DIBS_QUIET=1` (no sound), `DIBS_ALLOW_LIVE_PRACTICE=1` (lets live mode post to the mock group, for tests), `DIBS_WHATSAPP_SEND=1` (lets a linked WhatsApp account post), `DIBS_DEBUG=1` (prints connection warnings).
+
+## Where things are kept
+
+In the app's data folder (`DIBS_USER_DATA` if set):
+
+```
+interests.json        what you collect
+settings.json         prompts, limits, the chosen service and a model for each
+vision-key*.bin       the API keys, encrypted, one file per service
+accounts.json         which accounts are linked and whether each is listening
+accounts/<id>/        one folder per account: settings.json (groups, practice or live), activity.jsonl
+accounts/<id>/auth/   a WhatsApp account's session, so it stays linked between launches
+```
+
+The `auth` folder is what keeps a WhatsApp account linked. It is readable only by your user, and it is not encrypted yet, so anyone who can copy it can act as that linked device until you remove the device on your phone. Removing the account in Settings unlinks it and deletes the folder.

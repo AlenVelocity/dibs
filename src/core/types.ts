@@ -1,0 +1,209 @@
+/**
+ * Shared vocabulary for the core. Nothing in src/core imports Electron or a
+ * WhatsApp library, so all of it runs under plain Node in tests.
+ */
+
+/** Everything needed to point at one message in one group. */
+export interface MessageRef {
+  groupId: string;
+  messageId: string;
+  /** Who posted it. Quoting a group message needs the original sender. */
+  senderId: string;
+}
+
+export const refKey = (ref: Pick<MessageRef, 'groupId' | 'messageId'>): string =>
+  `${ref.groupId}|${ref.messageId}`;
+
+export interface ItemImage {
+  mime: string;
+  bytes: Uint8Array;
+}
+
+export interface GroupInfo {
+  id: string;
+  name: string;
+}
+
+export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed';
+
+/** What a transport reports. Times are milliseconds since the epoch. */
+export type TransportEvent =
+  | {
+      type: 'item';
+      ref: MessageRef;
+      timestamp: number;
+      /** False for history sync and anything replayed after a reconnect. */
+      live: boolean;
+      image: ItemImage;
+      caption?: string;
+    }
+  | {
+      type: 'reply';
+      groupId: string;
+      senderId: string;
+      fromMe: boolean;
+      /** The message this reply quotes, if it quotes one. */
+      quotedMessageId: string | null;
+      text: string;
+      timestamp: number;
+    }
+  | { type: 'revoked'; groupId: string; messageId: string }
+  | { type: 'edited'; groupId: string; messageId: string; caption: string }
+  | { type: 'connection'; state: ConnectionState };
+
+/** How sure the vision step is. Four coarse levels, shown as studs in the UI. */
+export const CONFIDENCE_LEVELS = ['unlikely', 'possible', 'likely', 'certain'] as const;
+export type Confidence = (typeof CONFIDENCE_LEVELS)[number];
+export const confidenceRank = (level: Confidence): number => CONFIDENCE_LEVELS.indexOf(level) + 1;
+
+export type ItemStatus = 'checking' | 'match' | 'maybe' | 'skip' | 'unchecked' | 'error';
+export type Availability = 'open' | 'claimed-by-other' | 'claimed-by-me' | 'removed';
+export type PromptState = 'open' | 'declined' | 'expired' | 'withdrawn' | 'approved';
+
+/**
+ * How a photo is priced. 'each': one price per figure, claimed by number.
+ * 'set': one price for everything in the photo. 'single': one figure.
+ */
+export type SaleMode = 'single' | 'each' | 'set' | 'unclear';
+
+export interface Sale {
+  mode: SaleMode;
+  /** Per-figure prices in the order the seller typed them. Empty unless known. */
+  prices: number[];
+  /** The one price for a single figure or a whole set. */
+  total: number | null;
+  caption: string | null;
+}
+
+/** One figure in a posted photo. */
+export interface FigureView {
+  /** The number buyers claim it by: written on the photo, or counted left to right. */
+  number: number;
+  /** The seller crossed it out in the photo: already gone when posted. */
+  crossedOut: boolean;
+  /** Claimed after posting, and by whom. */
+  takenBy: 'other' | 'me' | null;
+  identified: string;
+  outcome: 'match' | 'maybe' | 'skip';
+  best: BestMatch | null;
+  price: number | null;
+}
+
+export interface BestMatch {
+  interestId: string;
+  interestName: string;
+  character: string | null;
+  confidence: Confidence;
+  reason: string;
+}
+
+export type ClaimOutcome =
+  | { kind: 'sent'; at: number; text: string; sentMessageId: string }
+  | { kind: 'practice'; at: number; text: string }
+  | { kind: 'failed'; at: number; message: string }
+  | { kind: 'refused'; at: number; reason: RefusalReason };
+
+export type RefusalReason =
+  | 'prompt-not-open'
+  | 'prompt-expired'
+  | 'approval-reused'
+  | 'approval-invalid'
+  | 'group-not-watched'
+  | 'item-gone'
+  | 'already-claimed'
+  | 'cannot-quote'
+  | 'already-sent'
+  | 'daily-limit'
+  | 'no-text'
+  | 'text-too-long';
+
+export const REFUSAL_TEXT: Record<RefusalReason, string> = {
+  'prompt-not-open': 'That prompt was already answered.',
+  'prompt-expired': 'That prompt timed out before you answered.',
+  'approval-reused': 'That approval was already used.',
+  'approval-invalid': 'That approval did not come from a prompt.',
+  'group-not-watched': 'This group is no longer being watched.',
+  'item-gone': 'The seller removed this item.',
+  'already-claimed': 'Someone else claimed it first.',
+  'cannot-quote': 'The original message could not be read, so it cannot be replied to.',
+  'already-sent': 'You already answered for this item.',
+  'daily-limit': 'You have reached your claim limit for today.',
+  'no-text': 'Type what to reply first.',
+  'text-too-long': 'That reply is too long to send as a claim.',
+};
+
+/** One posted figure, as the app sees it. Plain data, safe to send to the UI. */
+export interface ItemView {
+  id: string;
+  ref: MessageRef;
+  groupName: string;
+  lotId: string;
+  timestamp: number;
+  imageId: string;
+  status: ItemStatus;
+  /** What the vision step thinks this is, wanted or not. */
+  identified: string | null;
+  /** Every figure in the photo. Empty until the photo has been checked. */
+  figures: FigureView[];
+  /** True when the seller wrote numbers on the photo. */
+  numbered: boolean;
+  sale: Sale;
+  /** The strongest wanted figure, for naming the item. */
+  best: BestMatch | null;
+  note: string | null;
+  availability: Availability;
+  /** Something wanted here went to another buyer before you answered. */
+  missed: boolean;
+  promptState: PromptState | null;
+  claim: ClaimOutcome | null;
+}
+
+export interface PromptView {
+  id: string;
+  itemId: string;
+  openedAt: number;
+  expiresAt: number;
+  /** What Dibs would reply. The person can change it before sending. */
+  suggestedText: string;
+  /** True when the person opened this themselves from the feed. The card only shows what Dibs spotted. */
+  asked: boolean;
+}
+
+export type AuditType =
+  | 'prompt-opened'
+  | 'prompt-declined'
+  | 'prompt-expired'
+  | 'prompt-withdrawn'
+  | 'approved'
+  | 'sent'
+  | 'practice-claim'
+  | 'send-failed'
+  | 'refused';
+
+export interface AuditEntry {
+  at: number;
+  type: AuditType;
+  itemId: string;
+  groupId: string;
+  detail: string;
+  /** What the item was called when this happened, for reading the log later. */
+  subject?: string;
+}
+
+export interface AuditLog {
+  append(entry: AuditEntry): void;
+  recent(limit: number): AuditEntry[];
+}
+
+export class MemoryAuditLog implements AuditLog {
+  private readonly entries: AuditEntry[] = [];
+  append(entry: AuditEntry): void {
+    this.entries.push(entry);
+  }
+  recent(limit: number): AuditEntry[] {
+    return this.entries.slice(-limit).reverse();
+  }
+  all(): readonly AuditEntry[] {
+    return this.entries;
+  }
+}

@@ -1,0 +1,1966 @@
+@import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
+@import '@fontsource-variable/shantell-sans/wght.css';
+
+/* Tokens. See DESIGN.md for what each colour is allowed to mean. */
+:root {
+  --bg: #e9edee;
+  --surface: #f6f8f8;
+  --raised: #ffffff;
+  --ink: #18222b;
+  --muted: #55626d;
+  --line: #cbd3d7;
+  --line-soft: #dde3e5;
+  --match: #f2b705;
+  --match-ink: #3d2f00;
+  --claim: #c8321f;
+  --claim-ink: #ffffff;
+  --focus: #1f6feb;
+  /* Switched on. Only on switches. */
+  --on: #2f8a57;
+  --shadow: 0 8px 28px rgb(24 34 43 / 0.16);
+  /* A paper price sticker. It sits on photos, so it is the same in the dark. */
+  --sticker: #fffbe8;
+  --sticker-ink: #1d2328;
+  /* Marks made by hand: figure numbers and stamps, nothing else. */
+  --hand: 'Shantell Sans Variable', 'Marker Felt', 'Segoe Print', cursive;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --t-small: 12px;
+  --t-label: 13px;
+  --t-body: 15px;
+  --t-title: 18px;
+  --t-page: 24px;
+
+  font-family: 'Atkinson Hyperlegible Next Variable', -apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: var(--t-body);
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12181d;
+    --surface: #192127;
+    --raised: #222c33;
+    --ink: #e8edf0;
+    --muted: #9ba8b1;
+    --line: #34414a;
+    --line-soft: #26323a;
+    --match: #f5c431;
+    --match-ink: #2b2100;
+    --claim: #d5422e;
+    --focus: #6cb0ff;
+    --on: #46b47b;
+    --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: var(--t-page);
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: var(--t-title);
+  line-height: 1.25;
+  font-weight: 650;
+}
+
+h3 {
+  font-size: var(--t-body);
+  font-weight: 650;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: var(--t-label);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ controls */
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  min-height: 34px;
+  padding: 0 var(--s4);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: var(--t-label);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 120ms ease-out,
+    border-color 120ms ease-out,
+    transform 120ms ease-out;
+}
+
+.btn:hover {
+  border-color: var(--muted);
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.btn-strong {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+
+.btn-claim {
+  background: var(--claim);
+  border-color: var(--claim);
+  color: var(--claim-ink);
+}
+
+.btn-claim:hover {
+  border-color: var(--claim);
+  filter: brightness(1.06);
+}
+
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 var(--s2);
+}
+
+.btn-quiet:hover {
+  color: var(--ink);
+  border-color: transparent;
+  background: var(--line-soft);
+}
+
+.field {
+  display: grid;
+  gap: var(--s1);
+  align-content: start;
+}
+
+.field > span,
+.label {
+  font-size: var(--t-label);
+  font-weight: 600;
+}
+
+.field > small {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+input[type='text'],
+input[type='password'],
+input[type='number'],
+select,
+textarea {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+input[type='number'] {
+  width: 84px;
+}
+
+textarea {
+  resize: vertical;
+  min-height: 60px;
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--muted);
+}
+
+/* A switch is green when on, in both themes, and its knob leans into a press. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border-radius: 12px;
+  background: var(--line);
+  cursor: pointer;
+  transition: background 150ms ease-out;
+}
+
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.28);
+  transition:
+    transform 150ms ease-out,
+    width 150ms ease-out;
+}
+
+.switch:active::after {
+  width: 22px;
+}
+
+.switch:checked {
+  background: var(--on);
+}
+
+.switch:checked::after {
+  transform: translateX(16px);
+}
+
+.switch:checked:active::after {
+  transform: translateX(12px);
+}
+
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  cursor: pointer;
+}
+
+.choice input {
+  margin-top: 4px;
+  accent-color: var(--ink);
+}
+
+.choice.is-disabled {
+  cursor: default;
+  color: var(--muted);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--line-soft);
+}
+
+.segmented button {
+  min-height: 28px;
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.segmented button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.segmented button[aria-pressed='true'],
+.segmented button[aria-checked='true'] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+/* ------------------------------------------------------------ signature */
+
+.studs {
+  display: inline-flex;
+  gap: 3px;
+  vertical-align: middle;
+}
+
+.studs i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.studs i.on {
+  background: var(--match);
+  border-color: color-mix(in srgb, var(--match) 70%, var(--match-ink));
+}
+
+.sold-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--claim);
+}
+
+.sold-dot.is-practice {
+  background: transparent;
+  border: 2px solid var(--claim);
+}
+
+/* ------------------------------------------------------------ main window */
+
+.app {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  /* One row, exactly as tall as the window, so a long view scrolls inside itself. */
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s4) var(--s3);
+  border-right: 1px solid var(--line-soft);
+  -webkit-app-region: drag;
+}
+
+.is-mac .rail {
+  padding-top: 52px;
+}
+
+.rail button,
+.rail a {
+  -webkit-app-region: no-drag;
+}
+
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s2) var(--s4);
+  font-family: var(--hand);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.nav:hover {
+  color: var(--ink);
+  background: var(--line-soft);
+}
+
+.nav[aria-current='page'] {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+.count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--match);
+  color: var(--match-ink);
+  font-size: var(--t-small);
+  text-align: center;
+}
+
+.rail-foot {
+  margin-top: auto;
+  padding: var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.rail-foot strong {
+  display: block;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--t-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-rule {
+  width: auto;
+  height: 1px;
+  margin: var(--s2);
+  border: 0;
+  background: var(--line-soft);
+}
+
+.view {
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--s5) var(--s6) var(--s7);
+}
+
+.is-mac .view {
+  padding-top: var(--s6);
+}
+
+.view-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s3) var(--s4);
+  margin-bottom: var(--s5);
+}
+
+/* In a tight window the buttons drop below the title instead of squeezing it. */
+.view-head > div:first-child {
+  flex: 1 1 340px;
+  min-width: 0;
+}
+
+.view-head p {
+  margin-top: var(--s1);
+  max-width: 62ch;
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: var(--s2);
+}
+
+/* Reading pages keep to a column that starts where the feed starts. */
+.narrow {
+  max-width: 680px;
+}
+
+.section {
+  margin-top: var(--s6);
+}
+
+.section > h2 {
+  margin-bottom: var(--s1);
+}
+
+.section > h2 + p {
+  margin-bottom: var(--s4);
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: var(--t-label);
+}
+
+.stack {
+  display: grid;
+  gap: var(--s4);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.inline-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.notice {
+  padding: var(--s3) var(--s4);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: var(--t-label);
+}
+
+.notice .btn {
+  margin-top: var(--s2);
+}
+
+.problem {
+  color: var(--ink);
+  font-size: var(--t-label);
+  font-weight: 600;
+}
+
+.problem::before {
+  content: '! ';
+}
+
+.ok {
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+/* Nothing here yet: the three marked frames, then what to do. */
+.empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  max-width: 44ch;
+  padding: var(--s4) 0 var(--s7);
+}
+
+.empty p {
+  color: var(--muted);
+}
+
+.empty .btn {
+  margin-top: var(--s2);
+}
+
+.empty .strip {
+  margin-bottom: var(--s3);
+}
+
+/* ------------------------------------------------------------ rows */
+
+/* One list pattern for groups, accounts and settings: hairlines, what it is on
+   the left, its control on the right. */
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line-soft);
+}
+
+.rows > * {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  min-height: 56px;
+  padding: var(--s2) 0;
+}
+
+.setting-label {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.setting-label small {
+  font-size: var(--t-small);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.setting-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.setting-control input[type='text'],
+.setting-control input[type='password'] {
+  width: 200px;
+}
+
+.setting-control select {
+  width: 290px;
+}
+
+/* A section's one action sits level with its heading, at the right edge. */
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  margin-bottom: var(--s2);
+}
+
+/* Number boxes are one width with the unit inside, so they line up down the page. */
+.amount {
+  display: flex;
+  align-items: center;
+  width: 104px;
+  min-height: 34px;
+  padding-right: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.amount:hover {
+  border-color: var(--muted);
+}
+
+.amount:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.amount input[type='number'] {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+
+.amount input[type='number']::-webkit-inner-spin-button,
+.amount input[type='number']::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.key-form {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* A setting whose control is too big for the right-hand side: label above, choices below. */
+.setting-block {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s3) 0 var(--s4);
+}
+
+.setting-block .levels {
+  max-width: none;
+}
+
+.level.model {
+  justify-items: start;
+  align-content: start;
+  gap: 2px;
+  padding: var(--s3);
+  /* The edge is drawn inside, so the three cards span exactly the width of the rows. */
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  font-weight: 400;
+}
+
+.level.model strong {
+  font-size: var(--t-body);
+  color: var(--ink);
+}
+
+.level.model small {
+  margin-top: var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.level.model small em {
+  display: block;
+  font-style: normal;
+}
+
+/* Drawn inside the card, so a chosen card still ends where the rows end. */
+.level.model[aria-checked='true'] {
+  outline-offset: -2px;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.who strong {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A group or an account, as a pin badge with its initials: a rim, a glint, and
+   pinned on a little crooked. */
+.avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 24%, rgb(255 255 255 / 0.8) 0 7%, transparent 22%),
+    hsl(var(--hue) 48% 82%);
+  box-shadow:
+    inset 0 0 0 1.5px hsl(var(--hue) 34% 62%),
+    inset 0 -3px 0 hsl(var(--hue) 40% 74%);
+  color: hsl(var(--hue) 50% 22%);
+  font-size: var(--t-small);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transform: rotate(var(--tilt, 0deg));
+}
+
+@media (prefers-color-scheme: dark) {
+  .avatar {
+    background:
+      radial-gradient(circle at 30% 24%, rgb(255 255 255 / 0.32) 0 7%, transparent 22%),
+      hsl(var(--hue) 30% 30%);
+    box-shadow:
+      inset 0 0 0 1.5px hsl(var(--hue) 30% 44%),
+      inset 0 -3px 0 hsl(var(--hue) 30% 24%);
+    color: hsl(var(--hue) 70% 88%);
+  }
+}
+
+/* Appearance, shown as three small pictures of the window. */
+.looks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+  padding: var(--s2) 0 var(--s1);
+}
+
+.look {
+  display: grid;
+  justify-items: center;
+  gap: var(--s2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.look-art {
+  position: relative;
+  display: block;
+  width: 120px;
+  height: 76px;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--line);
+  transition: transform 120ms ease-out;
+}
+
+.look:hover .look-art {
+  transform: translateY(-1px);
+}
+
+.look[aria-checked='true'],
+.level[aria-checked='true'] {
+  color: var(--ink);
+}
+
+.look[aria-checked='true'] .look-art {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.look:focus-visible {
+  outline: none;
+}
+
+.look:focus-visible .look-art {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* When to interrupt, chosen by stud meter. */
+.levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+  max-width: 480px;
+}
+
+.level {
+  display: grid;
+  justify-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s2);
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line);
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.level:hover {
+  background: var(--surface);
+}
+
+.level[aria-checked='true'] {
+  background: var(--surface);
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.level:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.level .studs i {
+  width: 12px;
+  height: 12px;
+}
+
+/* The little window. Its colours are fixed: it shows a theme, it does not follow one. */
+.mini {
+  --m-bg: #e9edee;
+  --m-rail: #dde3e5;
+  --m-ink: #18222b;
+  --m-tile: #cbd3d7;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 30px 1fr;
+  background: var(--m-bg);
+}
+
+.mini.is-dark {
+  --m-bg: #12181d;
+  --m-rail: #222c33;
+  --m-ink: #e8edf0;
+  --m-tile: #34414a;
+}
+
+/* Half and half, for following the computer. */
+.mini.is-half {
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+.mini-rail {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 9px 6px;
+  border-right: 1px solid var(--m-rail);
+}
+
+.mini-rail b {
+  width: 6px;
+  height: 6px;
+  margin-bottom: 3px;
+  border-radius: 50%;
+  background: #c8321f;
+}
+
+.mini-rail i {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--m-tile);
+}
+
+.mini-body {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  padding: 10px;
+}
+
+.mini-body > i {
+  width: 34px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--m-ink);
+}
+
+.mini-tiles {
+  display: flex;
+  gap: 5px;
+}
+
+.mini-tiles i {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--m-tile);
+}
+
+.mini-tiles i.is-wanted {
+  box-shadow: 0 0 0 2px #f2b705;
+}
+
+/* ------------------------------------------------------------ feed */
+
+.feed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  height: 100%;
+}
+
+.feed .view {
+  padding-right: var(--s5);
+}
+
+.lot {
+  margin-bottom: var(--s6);
+}
+
+.lot-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+
+.lot-head span {
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.sheet {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--s4) var(--s3);
+}
+
+.tile {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  animation: tile-in 180ms ease-out;
+}
+
+@keyframes tile-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.photo {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--line-soft);
+  outline: 1px solid rgb(0 0 0 / 0.08);
+  outline-offset: -1px;
+}
+
+.photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tile:hover .photo {
+  outline-color: var(--muted);
+}
+
+.tile[aria-pressed='true'] .photo {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.tile.is-asking .photo {
+  box-shadow: 0 0 0 3px var(--match);
+}
+
+.tile.is-gone .photo img {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.tile.is-quiet .tile-name {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.flag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+
+.flag.is-asking {
+  background: var(--match);
+  color: var(--match-ink);
+}
+
+/* A rubber stamp, pressed once. Ink-coloured: red is kept for what is yours. */
+.flag.is-missed {
+  padding: 0 7px;
+  border: 2px solid currentColor;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+  font-family: var(--hand);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(-5deg);
+  animation: stamp 160ms ease-out;
+}
+
+@keyframes stamp {
+  from {
+    opacity: 0;
+    transform: rotate(-5deg) scale(1.35);
+  }
+}
+
+.sticker {
+  position: absolute;
+  top: 7px;
+  left: 6px;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--sticker);
+  color: var(--sticker-ink);
+  font-size: var(--t-small);
+  font-weight: 700;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: 0 1px 0 rgb(0 0 0 / 0.28);
+  transform: rotate(-2deg);
+}
+
+/* Figure numbers, written the way sellers write them on a photo. */
+.mark {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  font-family: var(--hand);
+  font-size: 15px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--muted);
+}
+
+/* Circled in grease pencil: one you want. The uneven radius keeps it hand-drawn. */
+.mark.is-wanted,
+.mark.is-maybe,
+.mark.is-mine {
+  color: var(--ink);
+}
+
+.mark.is-wanted::before,
+.mark.is-maybe::before,
+.mark.is-mine::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 2px solid var(--match);
+  border-radius: 58% 42% 55% 45% / 46% 56% 44% 54%;
+  transform: rotate(-8deg);
+}
+
+.mark.is-maybe::before {
+  border-style: dashed;
+}
+
+.mark.is-mine::before {
+  border-color: var(--claim);
+}
+
+/* Struck through: gone. */
+.mark.is-gone::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  top: 50%;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: rotate(-24deg);
+}
+
+.figures {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-label);
+}
+
+.figures li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 24px;
+}
+
+.figure-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.figures li.is-gone .figure-name,
+.figure-note {
+  color: var(--muted);
+}
+
+.figure-note {
+  grid-column: 3 / -1;
+  font-size: var(--t-small);
+}
+
+.figure-price {
+  grid-column: 4;
+  font-weight: 600;
+}
+
+/* The reply box: what will be posted, editable, then Send. */
+.claim {
+  display: grid;
+  gap: 6px;
+}
+
+.claim label {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+input[type='text'].claim-text {
+  min-height: 44px;
+  border-color: var(--muted);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.claim-hint {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.claim-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr;
+  gap: var(--s2);
+}
+
+.claim-actions .btn {
+  min-height: 44px;
+  font-size: var(--t-body);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.tile-name {
+  overflow: hidden;
+  font-size: var(--t-label);
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  font-size: var(--t-small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tile-sub .studs {
+  flex: none;
+}
+
+.tile-sub .mark {
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+}
+
+.clip {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.looking {
+  animation: looking 1.2s ease-in-out infinite;
+}
+
+@keyframes looking {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.detail {
+  width: 300px;
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--s5) var(--s5) var(--s6);
+  border-left: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+
+.is-mac .detail {
+  padding-top: var(--s6);
+}
+
+.detail .photo {
+  margin-bottom: var(--s4);
+  border-radius: 8px;
+}
+
+/* The selected photo is shown whole. Only the small tiles in a lot are cropped. */
+.detail .photo img {
+  object-fit: contain;
+}
+
+.detail h2 {
+  margin-bottom: 2px;
+}
+
+.detail .figures {
+  margin-top: var(--s3);
+}
+
+.detail .sticker {
+  font-size: var(--t-label);
+}
+
+.facts {
+  display: grid;
+  gap: var(--s3);
+  margin: var(--s4) 0;
+  padding: 0;
+  font-size: var(--t-label);
+}
+
+.facts div {
+  display: grid;
+  gap: 1px;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.detail .claim {
+  margin-top: var(--s4);
+}
+
+.detail-reply {
+  width: 100%;
+  min-height: 40px;
+}
+
+.detail .problem {
+  margin-top: var(--s3);
+}
+
+/* ------------------------------------------------------------ collection */
+
+.pack {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: var(--s4);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.pack p {
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.interest {
+  border-top: 1px solid var(--line-soft);
+}
+
+.interest:last-child {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.interest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  min-height: 56px;
+}
+
+.interest-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.interest-open strong {
+  flex: none;
+  font-weight: 600;
+}
+
+.interest-open span {
+  overflow: hidden;
+  font-size: var(--t-label);
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.interest.is-off .interest-open strong {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.interest-open .chevron {
+  flex: none;
+  align-self: center;
+  width: 12px;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 150ms ease-out;
+}
+
+.interest.is-open .chevron {
+  transform: rotate(90deg);
+}
+
+.interest-body {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s2) 0 var(--s5) 24px;
+}
+
+.interest-body .segmented {
+  justify-self: start;
+}
+
+.character {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr) auto;
+  gap: var(--s2);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: var(--t-label);
+}
+
+.chip button {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chip button:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+
+.add-chip {
+  display: flex;
+  gap: var(--s2);
+  max-width: 360px;
+  margin-top: var(--s3);
+}
+
+/* ------------------------------------------------------------ groups, activity */
+
+.group-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin-bottom: var(--s4);
+}
+
+.group-search input {
+  max-width: 300px;
+}
+
+.group .setting {
+  cursor: pointer;
+}
+
+.group-fields {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: var(--s4);
+  padding: 0 0 var(--s4) 48px;
+}
+
+.log {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-label);
+}
+
+.log td {
+  padding: var(--s2) var(--s3) var(--s2) 0;
+  border-top: 1px solid var(--line-soft);
+  vertical-align: top;
+}
+
+.log td:first-child {
+  width: 1%;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.log td:nth-child(2) {
+  width: 1%;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.log .sold-dot {
+  margin-right: 6px;
+}
+
+/* ------------------------------------------------------------ prompt card */
+
+.page-prompt {
+  background: var(--raised);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* The photo takes whatever height the name, reply box and buttons leave, so a
+   tall phone photo can never push them out of the window. */
+.card-photo {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 160px;
+  overflow: hidden;
+  background: var(--line-soft);
+  -webkit-app-region: drag;
+}
+
+.card-photo img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Never cropped: the numbers on the photo have to be readable. */
+  object-fit: contain;
+}
+
+.card-photo .sticker {
+  top: 12px;
+  left: 12px;
+  padding: 1px 8px;
+  font-size: var(--t-body);
+}
+
+.card-photo .flag {
+  left: auto;
+  right: 10px;
+  top: 10px;
+  bottom: auto;
+}
+
+.card-body {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4) var(--s3);
+}
+
+.card-body h1 {
+  overflow: hidden;
+  font-size: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.card-body .figures {
+  max-height: 146px;
+  overflow-y: auto;
+  /* Room for the pencil circles, which sit just outside each number. */
+  padding: 2px;
+}
+
+.card-body .claim {
+  margin-top: auto;
+}
+
+.card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.timer {
+  height: 3px;
+  background: var(--line-soft);
+}
+
+.timer i {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  transform-origin: left;
+  transition: transform 250ms linear;
+}
+
+.card-idle {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  padding: var(--s5);
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--t-label);
+}
+
+/* ------------------------------------------------------------ accounts */
+
+/* Feed, groups and activity belong to an account, so they sit under its tab. */
+.stage {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.stage-body {
+  min-height: 0;
+}
+
+.is-mac .stage .view,
+.is-mac .stage .detail {
+  padding-top: var(--s5);
+}
+
+.accounts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: var(--s2) var(--s6) 0 var(--s5);
+  border-bottom: 1px solid var(--line-soft);
+  -webkit-app-region: drag;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--s1);
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-app-region: no-drag;
+}
+
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 250px;
+  min-height: 38px;
+  margin-bottom: -1px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: var(--t-label);
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab + .tab {
+  margin-left: var(--s2);
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab[aria-current='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.tab-state {
+  font-size: var(--t-small);
+  font-weight: 400;
+}
+
+.tab-add {
+  font-weight: 400;
+}
+
+.tab-add::before {
+  content: '+';
+  margin-right: -2px;
+  font-size: var(--t-body);
+}
+
+.listen {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-label);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.account-list {
+  margin: 0;
+}
+
+.account-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: 0 0 var(--s3) 48px;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.account-more .spacer {
+  flex: 1;
+}
+
+.account-more .btn {
+  min-height: 28px;
+  padding: 0 var(--s2);
+}
+
+/* Quiet buttons have no edge, so pull the last one out until its words end where the switches end. */
+.account-more .btn-quiet:last-child {
+  margin-right: calc(-1 * var(--s2));
+}
+
+.account-more.is-asking {
+  color: var(--ink);
+  font-size: var(--t-label);
+}
+
+.card-account {
+  margin-bottom: 2px;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------ linking an account */
+
+/* The frames beside the first screen's title are smaller than on an empty page. */
+.view-head .strip {
+  margin: 0;
+}
+
+.view-head .frame {
+  width: 52px;
+  height: 52px;
+}
+
+.view-head .frame .mark {
+  left: 4px;
+  bottom: 4px;
+  transform: scale(0.85);
+}
+
+.view-head .frame .sticker {
+  top: 4px;
+  left: 3px;
+  font-size: 10px;
+}
+
+.link-note {
+  margin-top: var(--s4);
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.link-note + .link,
+.link-note + .problem {
+  margin-top: var(--s3);
+}
+
+.strip {
+  display: flex;
+  gap: var(--s2);
+  margin-bottom: var(--s2);
+}
+
+.frame {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border-radius: 6px;
+  background: var(--line-soft);
+  outline: 1px solid rgb(0 0 0 / 0.08);
+  outline-offset: -1px;
+}
+
+.frame:nth-child(1) {
+  transform: rotate(-3deg);
+}
+
+.frame:nth-child(2) {
+  opacity: 0.6;
+  transform: translateY(3px) rotate(2deg);
+}
+
+.frame:nth-child(3) {
+  transform: rotate(-1deg);
+}
+
+.frame .sticker {
+  top: 6px;
+  left: 5px;
+}
+
+.frame .mark {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: 26px;
+  height: 26px;
+  font-size: 19px;
+}
+
+.scan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s5);
+}
+
+.scan-side {
+  display: grid;
+  flex: 1 1 220px;
+  gap: var(--s4);
+  justify-items: start;
+}
+
+/* White in both themes: it is paper for a camera to read, like the price sticker. */
+.code-frame {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 280px;
+  height: 280px;
+  padding: var(--s2);
+  border-radius: 10px;
+  background: #fff;
+  color: #18222b;
+  text-align: center;
+  font-size: var(--t-label);
+  outline: 1px solid rgb(0 0 0 / 0.1);
+  outline-offset: -1px;
+}
+
+.code-frame .muted {
+  color: #55626d;
+}
+
+.code-frame .problem {
+  color: #18222b;
+}
+
+.code {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.steps {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding-left: 1.3em;
+  color: var(--muted);
+}
+
+.steps strong {
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

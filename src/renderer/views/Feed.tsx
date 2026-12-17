@@ -1,0 +1,316 @@
+import { useMemo, useState } from 'react';
+import type { ItemView } from '../../core/types.ts';
+import { VISION_CATALOGUE } from '../../core/vision/models.ts';
+import type { AccountState, AppState } from '../../shared/api.ts';
+import { ClaimBox, confidenceWord, FigureList, itemName, itemStanding, Mark, Photo, saleSentence, standing, Strip, Studs } from '../components.tsx';
+import { clockTime, dibs } from '../state.ts';
+
+interface Lot {
+  id: string;
+  groupName: string;
+  startedAt: number;
+  items: ItemView[];
+}
+
+function lotsOf(items: ItemView[]): Lot[] {
+  const lots = new Map<string, Lot>();
+  for (const item of items) {
+    const lot = lots.get(item.lotId) ?? { id: item.lotId, groupName: item.groupName, startedAt: item.timestamp, items: [] };
+    lot.items.push(item);
+    lot.startedAt = Math.min(lot.startedAt, item.timestamp);
+    lots.set(item.lotId, lot);
+  }
+  for (const lot of lots.values()) lot.items.sort((a, b) => a.timestamp - b.timestamp);
+  return [...lots.values()].sort((a, b) => b.startedAt - a.startedAt);
+}
+
+const isWanted = (item: ItemView) => item.status === 'match' || item.status === 'maybe';
+
+function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean; onSelect: () => void }) {
+  const gone = item.availability === 'claimed-by-other' || item.availability === 'removed' || item.missed;
+  const flag = standing(item);
+  const several = item.figures.length > 1;
+  const marked = item.figures.filter((figure) => figure.outcome !== 'skip');
+  const classes = ['tile', flag?.kind === 'asking' && 'is-asking', gone && 'is-gone', !isWanted(item) && 'is-quiet'].filter(Boolean).join(' ');
+  return (
+    <button type="button" className={classes} aria-pressed={selected} onClick={onSelect} data-status={item.status}>
+      <Photo item={item}>
+        {flag && (
+          <span className={`flag is-${flag.kind}`}>
+            {flag.kind === 'yours' && <i className="sold-dot" />}
+            {flag.kind === 'practice' && <i className="sold-dot is-practice" />}
+            {flag.label}
+          </span>
+        )}
+      </Photo>
+      <span className={item.status === 'checking' ? 'tile-name looking' : 'tile-name'}>{itemName(item)}</span>
+      <span className="tile-sub">
+        {several && isWanted(item) ? (
+          <>
+            {marked.map((figure) => (
+              <Mark key={figure.number} figure={figure} />
+            ))}
+            <span className="clip">
+              of {item.figures.length}
+              {item.sale.mode === 'set' ? ', sold as a set' : ''}
+            </span>
+          </>
+        ) : item.best && isWanted(item) ? (
+          <>
+            <Studs level={item.best.confidence} />
+            <span className="clip">{item.best.interestName}</span>
+          </>
+        ) : item.status === 'skip' ? (
+          item.note ? 'Already crossed out' : several ? 'None on your list' : 'Not on your list'
+        ) : item.status === 'checking' ? (
+          ' '
+        ) : (
+          'See details'
+        )}
+      </span>
+    </button>
+  );
+}
+
+function Detail({ item, account }: { item: ItemView; account: AccountState }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const prompt = account.feed.prompts.find((candidate) => candidate.itemId === item.id);
+  const several = item.figures.length > 1;
+  // Any photo still up for grabs can be replied to: one you skipped, one that timed out, one Dibs never asked about.
+  const answered = item.claim !== null && item.claim.kind !== 'refused';
+  const canReply = !prompt && account.listening && item.availability === 'open' && item.status !== 'checking' && !answered;
+
+  const reply = async () => {
+    const result = await dibs().ask(account.account.id, item.id);
+    setProblem(result.ok ? null : result.error);
+  };
+  return (
+    <aside className="detail" aria-label="Selected photo">
+      <Photo item={item} />
+      <h2>{itemName(item)}</h2>
+      {several ? <p className="muted small">{saleSentence(item)}</p> : item.best && <p className="muted small">{item.best.interestName}</p>}
+      {several && <FigureList item={item} />}
+      <dl className="facts">
+        <div>
+          <dt>Where it stands</dt>
+          <dd>{itemStanding(item)}</dd>
+        </div>
+        {!several && item.best && (
+          <div>
+            <dt>How sure</dt>
+            <dd>
+              <Studs level={item.best.confidence} /> {confidenceWord(item.best.confidence)}
+            </dd>
+          </div>
+        )}
+        {!several && item.identified && (
+          <div>
+            <dt>Seen as</dt>
+            <dd>{item.identified}</dd>
+          </div>
+        )}
+        {item.sale.caption && (
+          <div>
+            <dt>Seller wrote</dt>
+            <dd>{item.sale.caption}</dd>
+          </div>
+        )}
+        {several && !item.numbered && (
+          <div>
+            <dt>Numbers</dt>
+            <dd>None written on the photo. Dibs counted left to right.</dd>
+          </div>
+        )}
+        {item.note && !item.claim && item.availability === 'open' && !item.missed && item.status !== 'skip' && (
+          <div>
+            <dt>Note</dt>
+            <dd>{item.note}</dd>
+          </div>
+        )}
+        <div>
+          <dt>Posted</dt>
+          <dd className="num">
+            {item.groupName}, {clockTime(item.timestamp)}
+          </dd>
+        </div>
+      </dl>
+      {prompt && (
+        <ClaimBox key={prompt.id} accountId={account.account.id} prompt={prompt} practice={account.settings.mode !== 'live'} onProblem={setProblem} />
+      )}
+      {canReply && (
+        <button type="button" className="btn detail-reply" onClick={() => void reply()}>
+          Reply to this photo
+        </button>
+      )}
+      {problem && (
+        <p className="problem" role="alert">
+          {problem}
+        </p>
+      )}
+    </aside>
+  );
+}
+
+export function Feed({
+  state,
+  account,
+  onChooseCollection,
+  onChooseGroups,
+  onOpenSettings,
+}: {
+  state: AppState;
+  account: AccountState;
+  onChooseCollection: () => void;
+  onChooseGroups: () => void;
+  onOpenSettings: () => void;
+}) {
+  const [filter, setFilter] = useState<'all' | 'wanted'>('all');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const items = account.feed.items;
+  const { id } = account.account;
+  const shown = useMemo(() => (filter === 'wanted' ? items.filter(isWanted) : items), [items, filter]);
+  const lots = useMemo(() => lotsOf(shown), [shown]);
+  const selected = items.find((item) => item.id === selectedId) ?? null;
+  const nothingCollected = state.profile.interests.filter((interest) => interest.enabled).length === 0;
+  const real = account.account.kind === 'whatsapp';
+  const watching = Object.values(account.settings.groups).filter((group) => group.watching).length;
+  const { connection } = account.feed;
+
+  const standingNow = !account.listening
+    ? 'Paused. Nothing is read until listening is back on.'
+    : real && connection !== 'open'
+      ? connection === 'connecting'
+        ? 'Connecting to WhatsApp…'
+        : 'Not connected. Dibs keeps trying.'
+      : account.settings.mode === 'live'
+        ? 'Live. A reply is posted only when you press Send.'
+        : real
+          ? 'Practice mode. Nothing is posted.'
+          : 'Practice mode. Made-up sales, nothing is sent.';
+
+  const practiceButton = (
+    <button
+      type="button"
+      className="btn btn-strong"
+      disabled={account.practiceRunning || !account.listening}
+      onClick={() => void dibs().runPractice(id)}
+    >
+      {account.practiceRunning ? 'Practice lot running…' : 'Run a practice lot'}
+    </button>
+  );
+
+  return (
+    <div className="feed">
+      <section className="view" aria-labelledby="feed-title">
+        <header className="view-head">
+          <div>
+            <h1 id="feed-title">Feed</h1>
+            <p>{standingNow}</p>
+          </div>
+          <div className="actions">
+            {items.length > 0 && (
+              <button type="button" className="btn btn-quiet" onClick={() => void dibs().clearFeed(id)}>
+                Clear
+              </button>
+            )}
+            {items.length > 0 && !real && practiceButton}
+          </div>
+        </header>
+
+        {account.problem && (
+          <div className="notice" style={{ marginBottom: 24 }}>
+            <strong>{account.problem}</strong>
+            <br />
+            <button type="button" className="btn" onClick={onOpenSettings}>
+              Open Settings
+            </button>
+          </div>
+        )}
+
+        {real && !state.vision.keys[state.settings.vision.service] && (
+          <div className="notice" style={{ marginBottom: 24 }}>
+            <strong>Add your {VISION_CATALOGUE[state.settings.vision.service].name} API key.</strong> Until then photos are listed and not checked.
+            <br />
+            <button type="button" className="btn" onClick={onOpenSettings}>
+              Open Settings
+            </button>
+          </div>
+        )}
+
+        {nothingCollected && (
+          <div className="notice" style={{ marginBottom: 24 }}>
+            <strong>Dibs does not know what you collect yet.</strong>
+            <br />
+            <button type="button" className="btn" onClick={onChooseCollection}>
+              Choose what you collect
+            </button>
+          </div>
+        )}
+
+        {items.length === 0 ? (
+          <div className="empty">
+            <Strip />
+            {!account.listening ? (
+              <>
+                <h2>Not listening</h2>
+                <p>Switch listening on, at the top right.</p>
+              </>
+            ) : !real ? (
+              <>
+                <h2>Nothing has come through yet</h2>
+                <p>A practice lot plays a made-up sale so you can see how it works.</p>
+                {practiceButton}
+              </>
+            ) : watching === 0 ? (
+              <>
+                <h2>No group is switched on yet</h2>
+                <p>Pick the sale groups Dibs should read.</p>
+                <button type="button" className="btn btn-strong" onClick={onChooseGroups}>
+                  Choose groups
+                </button>
+              </>
+            ) : (
+              <>
+                <h2>Nothing has come through yet</h2>
+                <p>Photos posted from now on in {watching === 1 ? 'the group' : `the ${watching} groups`} you watch show up here.</p>
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="segmented" role="group" aria-label="Show" style={{ marginBottom: 24 }}>
+              <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+                Everything
+              </button>
+              <button type="button" aria-pressed={filter === 'wanted'} onClick={() => setFilter('wanted')}>
+                Wanted
+              </button>
+            </div>
+            {lots.length === 0 && <p className="muted">Nothing on your list in what has been posted so far.</p>}
+            {lots.map((lot) => (
+              <section className="lot" key={lot.id}>
+                <div className="lot-head">
+                  <h3>{lot.groupName}</h3>
+                  <span className="num">
+                    {lot.items.length} {lot.items.length === 1 ? 'figure' : 'figures'} · {clockTime(lot.startedAt)}
+                  </span>
+                </div>
+                <div className="sheet">
+                  {lot.items.map((item) => (
+                    <Tile
+                      key={item.id}
+                      item={item}
+                      selected={item.id === selectedId}
+                      onSelect={() => setSelectedId(item.id === selectedId ? null : item.id)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </>
+        )}
+      </section>
+      {selected && <Detail key={selected.id} item={selected} account={account} />}
+    </div>
+  );
+}

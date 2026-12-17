@@ -1,0 +1,455 @@
+import type { ApprovalGate } from './approval.ts';
+import type { Classifier } from './classifier.ts';
+import { decide } from './decide.ts';
+import { enabledInterests, type Profile } from './interests.ts';
+import { claimedNumbers, isAvailable, parseSale, priceAt, suggestClaim, wantedFigures } from './listing.ts';
+import { isClaimText, type Settings } from './settings.ts';
+import type { TransportReader } from './transport.ts';
+import {
+  refKey,
+  REFUSAL_TEXT,
+  type Availability,
+  type ClaimOutcome,
+  type ConnectionState,
+  type ItemImage,
+  type ItemView,
+  type MessageRef,
+  type PromptView,
+  type TransportEvent,
+} from './types.ts';
+import { describeVerdict, type VisionVerdict } from './vision/provider.ts';
+
+/** Messages older than this when they arrive are history, not a live sale. */
+export const STALE_MS = 60_000;
+const MAX_ITEMS = 600;
+const MAX_FIGURES = 40;
+
+/**
+ * Makes a verdict safe to claim by: every figure needs its own positive
+ * number. If the model's numbers cannot be trusted they are replaced by the
+ * order the figures were listed in.
+ */
+function tidy(verdict: VisionVerdict): VisionVerdict {
+  const figures = verdict.figures.slice(0, MAX_FIGURES);
+  const numbers = figures.map((figure) => figure.number);
+  const usable = numbers.every((n) => Number.isInteger(n) && n > 0) && new Set(numbers).size === numbers.length;
+  if (!usable) return { ...verdict, numbered: false, figures: figures.map((figure, index) => ({ ...figure, number: index + 1 })) };
+  return { ...verdict, figures: [...figures].sort((a, b) => a.number - b.number) };
+}
+
+export interface MediaStore {
+  /** Keeps the image and returns an id the UI can load it by. */
+  put(image: ItemImage): string;
+}
+
+export interface EngineOptions {
+  reader: TransportReader;
+  classifier: Classifier;
+  gate: ApprovalGate;
+  media: MediaStore;
+  settings: () => Settings;
+  profile: () => Profile;
+  now?: () => number;
+  onChange?: () => void;
+  onPrompt?: (prompt: PromptView, item: ItemView) => void;
+}
+
+export interface EngineSnapshot {
+  connection: ConnectionState;
+  items: ItemView[];
+  prompts: PromptView[];
+  ignored: { history: number; unwatched: number };
+}
+
+/**
+ * Watches the groups, works out which posted figures are wanted, and opens
+ * prompts for them. It holds the read half of the transport only: it has no
+ * way to post anything.
+ */
+export class Engine {
+  private readonly options: EngineOptions;
+  private readonly now: () => number;
+  private readonly items = new Map<string, ItemView>();
+  /** Items whose reply the person opened themselves. Those stay open whatever is on their list. */
+  private readonly asked = new Set<string>();
+  private readonly lastInLot = new Map<string, { lotId: string; at: number }>();
+  private readonly ignored = { history: 0, unwatched: 0 };
+  private connection: ConnectionState = 'idle';
+  private unsubscribe: (() => void) | null = null;
+  private readonly pending = new Set<Promise<void>>();
+  /** Claims for numbered figures that arrived before the photo was checked. */
+  private readonly early = new Map<string, { numbers: number[]; by: 'me' | 'other' }[]>();
+
+  constructor(options: EngineOptions) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  async start(): Promise<void> {
+    this.unsubscribe = this.options.reader.subscribe((event) => this.handle(event));
+    await this.options.reader.start();
+  }
+
+  async stop(): Promise<void> {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    await this.options.reader.stop();
+    this.connection = 'closed';
+    this.changed();
+  }
+
+  /** True between start and stop. Nothing new is asked while this is false. */
+  get listening(): boolean {
+    return this.unsubscribe !== null;
+  }
+
+  /**
+   * Opens a reply for a photo the person picked in the feed: one they skipped,
+   * one that timed out, or one Dibs never asked about. Opening it sends nothing;
+   * the reply still goes through the same box and the same Send.
+   */
+  ask(itemId: string): { ok: true } | { ok: false; error: string } {
+    const item = this.items.get(itemId);
+    if (!item) return { ok: false, error: 'That photo is no longer in the feed.' };
+    if (item.promptState === 'open') return { ok: true };
+    if (!this.listening) return { ok: false, error: 'Switch listening on to reply.' };
+    if (item.claim?.kind === 'sent' || item.claim?.kind === 'practice' || item.availability === 'claimed-by-me') {
+      return { ok: false, error: 'You already replied to this one.' };
+    }
+    if (item.claim?.kind === 'failed') return { ok: false, error: 'Your earlier reply may have been posted. Check the group.' };
+    if (item.availability === 'removed') return { ok: false, error: 'The seller removed this photo.' };
+    if (item.availability !== 'open') return { ok: false, error: 'Someone else already claimed it.' };
+    const group = this.options.settings().groups[item.ref.groupId];
+    if (!group?.watching) return { ok: false, error: 'This group is switched off.' };
+    this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, group.claimText), true);
+    this.asked.add(item.id);
+    item.promptState = 'open';
+    this.changed();
+    return { ok: true };
+  }
+
+  /** Closes every open prompt and keeps the feed. For when listening is switched off. */
+  closePrompts(why: string): void {
+    for (const item of this.items.values()) {
+      if (item.promptState === 'open' && this.options.gate.withdraw(item.id, why)) {
+        item.promptState = 'withdrawn';
+        item.note = why;
+      }
+    }
+    this.changed();
+  }
+
+  /** Resolves once every photo received so far has been checked. For tests. */
+  async settled(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all([...this.pending]);
+  }
+
+  snapshot(): EngineSnapshot {
+    return {
+      connection: this.connection,
+      items: [...this.items.values()].sort((a, b) => b.timestamp - a.timestamp),
+      prompts: this.options.gate.openPrompts(),
+      ignored: { ...this.ignored },
+    };
+  }
+
+  availabilityOf(ref: MessageRef): Availability | 'unknown' {
+    return this.items.get(refKey(ref))?.availability ?? 'unknown';
+  }
+
+  clear(): void {
+    for (const item of this.items.values()) this.options.gate.withdraw(item.id, 'The feed was cleared.');
+    this.items.clear();
+    this.early.clear();
+    this.lastInLot.clear();
+    this.changed();
+  }
+
+  /** Closes prompts that have timed out. Call about once a second. */
+  tick(): void {
+    const expired = this.options.gate.sweep();
+    for (const prompt of expired) this.setPromptState(prompt.itemId, 'expired');
+    if (expired.length > 0) this.changed();
+  }
+
+  noteDeclined(prompt: PromptView): void {
+    this.setPromptState(prompt.itemId, 'declined');
+    this.changed();
+  }
+
+  noteRefused(itemId: string, outcome: ClaimOutcome): void {
+    const item = this.items.get(itemId);
+    if (!item) return;
+    item.claim = outcome;
+    item.promptState = outcome.kind === 'refused' && outcome.reason === 'prompt-expired' ? 'expired' : 'approved';
+    this.changed();
+  }
+
+  noteClaim(itemId: string, outcome: ClaimOutcome): void {
+    const item = this.items.get(itemId);
+    if (!item) return;
+    item.claim = outcome;
+    item.promptState = 'approved';
+    if (outcome.kind === 'sent') {
+      item.availability = 'claimed-by-me';
+      const claimed = claimedNumbers(outcome.text);
+      for (const figure of item.figures) {
+        if (isAvailable(figure) && (claimed.all || claimed.numbers.includes(figure.number))) figure.takenBy = 'me';
+      }
+    }
+    if (outcome.kind === 'refused') item.note = REFUSAL_TEXT[outcome.reason];
+    if (outcome.kind === 'failed') item.note = 'The reply may not have been posted. Check the group before trying anything else.';
+    this.changed();
+  }
+
+  private handle(event: TransportEvent): void {
+    switch (event.type) {
+      case 'connection':
+        this.connection = event.state;
+        this.changed();
+        return;
+      case 'item':
+        this.onItem(event);
+        return;
+      case 'reply':
+        this.onReply(event);
+        return;
+      case 'revoked':
+        this.markGone(refKey(event), 'removed', 'The seller removed this item.');
+        return;
+      case 'edited': {
+        const group = this.options.settings().groups[event.groupId];
+        if (!group?.watching) return;
+        if (isClaimText(event.caption, group)) {
+          this.markGone(refKey(event), 'claimed-by-other', 'The seller marked it as sold.');
+        } else {
+          this.reprice(refKey(event), event.caption, group.claimText);
+        }
+        return;
+      }
+    }
+  }
+
+  private onItem(event: Extract<TransportEvent, { type: 'item' }>): void {
+    const settings = this.options.settings();
+    const group = settings.groups[event.ref.groupId];
+    if (!group?.watching) {
+      this.ignored.unwatched += 1;
+      return;
+    }
+    if (group.sellerIds.length > 0 && !group.sellerIds.includes(event.ref.senderId)) return;
+    if (!event.live || this.now() - event.timestamp > STALE_MS) {
+      // Old messages are never checked or prompted: the sale is long over.
+      this.ignored.history += 1;
+      return;
+    }
+    const id = refKey(event.ref);
+    if (this.items.has(id)) return;
+
+    const item: ItemView = {
+      id,
+      ref: { ...event.ref },
+      groupName: group.name,
+      lotId: this.lotFor(event.ref, event.timestamp, settings.lotGapMin * 60_000),
+      timestamp: event.timestamp,
+      imageId: this.options.media.put(event.image),
+      status: 'checking',
+      identified: null,
+      figures: [],
+      numbered: false,
+      sale: parseSale(event.caption, 1),
+      best: null,
+      note: null,
+      availability: 'open',
+      missed: false,
+      promptState: null,
+      claim: null,
+    };
+    this.items.set(id, item);
+    this.trim();
+    this.changed();
+
+    const work = this.check(item, event.image).finally(() => this.pending.delete(work));
+    this.pending.add(work);
+  }
+
+  private async check(item: ItemView, image: ItemImage): Promise<void> {
+    const profile = this.options.profile();
+    if (enabledInterests(profile).length === 0) {
+      item.status = 'unchecked';
+      item.note = 'Add something you collect and new items will be checked.';
+      this.changed();
+      return;
+    }
+
+    const result = await this.options.classifier.classify(image, profile, item.sale.caption);
+    if (!this.items.has(item.id)) return;
+
+    if (result.status === 'over-limit') {
+      item.status = 'unchecked';
+      item.note = 'Today’s check limit was reached, so this one was not looked at.';
+    } else if (result.status === 'error') {
+      item.status = 'error';
+      item.note = `Could not check this photo: ${result.message}`;
+    } else {
+      const verdict = tidy(result.verdict);
+      const decision = decide(verdict, profile);
+      item.status = decision.outcome;
+      item.best = decision.best;
+      item.identified = describeVerdict(verdict);
+      item.numbered = verdict.numbered;
+      item.sale = parseSale(item.sale.caption, verdict.figures.length, verdict.sale);
+      item.figures = verdict.figures.map((figure, index) => ({
+        number: figure.number,
+        crossedOut: figure.crossedOut,
+        takenBy: null,
+        identified: figure.identified,
+        outcome: decision.figures[index]!.outcome,
+        best: decision.figures[index]!.best,
+        price: priceAt(item.sale, index),
+      }));
+      if (decision.outcome !== 'match' && item.figures.some((figure) => figure.crossedOut && figure.outcome === 'match')) {
+        item.note = 'The one you would want is already crossed out in this photo.';
+      }
+
+      // The item, or figures in it, may have been claimed while the photo was being checked.
+      if (item.availability !== 'open') this.takeAll(item);
+      for (const claim of this.early.get(item.id) ?? []) this.take(item, claim.numbers, claim.by);
+      this.early.delete(item.id);
+      if (item.availability === 'open' && item.figures.length > 0 && !item.figures.some(isAvailable)) {
+        item.availability = item.figures.some((figure) => figure.takenBy === 'other') ? 'claimed-by-other' : 'claimed-by-me';
+      }
+
+      const group = this.options.settings().groups[item.ref.groupId];
+      // A photo that finishes checking after listening was switched off does not ask.
+      if (this.listening && item.availability === 'open' && wantedFigures(item.figures).length > 0 && group?.watching) {
+        const prompt = this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, group.claimText));
+        item.promptState = 'open';
+        this.options.onPrompt?.(prompt, item);
+      }
+      this.noteLoss(item);
+    }
+    this.changed();
+  }
+
+  private onReply(event: Extract<TransportEvent, { type: 'reply' }>): void {
+    if (!event.quotedMessageId) return;
+    const group = this.options.settings().groups[event.groupId];
+    if (!group?.watching || !isClaimText(event.text, group)) return;
+    const id = refKey({ groupId: event.groupId, messageId: event.quotedMessageId });
+    const item = this.items.get(id);
+    if (!item) return;
+
+    const by = event.fromMe ? 'me' : 'other';
+    const claim = claimedNumbers(event.text);
+    const checking = item.status === 'checking';
+    // "Sold 2" takes one figure out of a photo of several, unless they sell as a set.
+    if (!claim.all && item.sale.mode !== 'set' && (item.figures.length > 1 || checking)) {
+      if (checking) {
+        this.early.set(id, [...(this.early.get(id) ?? []), { numbers: claim.numbers, by }]);
+        return;
+      }
+      if (item.availability !== 'open') return;
+      if (!this.take(item, claim.numbers, by)) return;
+      if (!item.figures.some(isAvailable)) {
+        item.availability = item.figures.some((figure) => figure.takenBy === 'other') ? 'claimed-by-other' : 'claimed-by-me';
+      }
+      this.afterTake(item, group.claimText, by);
+      return;
+    }
+    if (by === 'me') this.markGone(id, 'claimed-by-me', 'You claimed it from another device.');
+    else this.markGone(id, 'claimed-by-other', 'Someone else claimed it first.');
+  }
+
+  /** Marks numbered figures as taken. Returns false when nothing changed. */
+  private take(item: ItemView, numbers: number[], by: 'me' | 'other'): boolean {
+    let changed = false;
+    for (const figure of item.figures) {
+      if (numbers.includes(figure.number) && isAvailable(figure)) {
+        figure.takenBy = by;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private takeAll(item: ItemView): void {
+    const by = item.availability === 'claimed-by-me' ? 'me' : item.availability === 'claimed-by-other' ? 'other' : null;
+    if (!by) return;
+    for (const figure of item.figures) if (isAvailable(figure)) figure.takenBy = by;
+  }
+
+  /** Brings an open prompt in line with which figures are still there. */
+  private afterTake(item: ItemView, claimWord: string, by: 'me' | 'other'): void {
+    if (item.promptState === 'open') {
+      if (item.availability !== 'open' || (!this.asked.has(item.id) && wantedFigures(item.figures).length === 0)) {
+        const why = by === 'me' ? 'You claimed it from another device.' : 'The ones you wanted were claimed first.';
+        if (this.options.gate.withdraw(item.id, why)) {
+          item.promptState = 'withdrawn';
+          item.note = why;
+        }
+      } else {
+        this.options.gate.suggest(item.id, suggestClaim(item.figures, item.sale, claimWord));
+      }
+    }
+    this.noteLoss(item);
+    this.changed();
+  }
+
+  /** Flags an item as missed when another buyer took everything wanted in it first. */
+  private noteLoss(item: ItemView): void {
+    if (item.status !== 'match' || item.claim || item.promptState === 'declined' || item.promptState === 'open') return;
+    if (item.availability === 'claimed-by-me' || item.availability === 'removed') return;
+    const wanted = item.figures.filter((figure) => figure.outcome === 'match' && !figure.crossedOut);
+    const lostAll = wanted.length > 0 ? wanted.every((figure) => figure.takenBy === 'other') : item.availability === 'claimed-by-other';
+    if (lostAll) item.missed = true;
+  }
+
+  /** The seller changed the caption: prices, and so the suggested reply, may differ. */
+  private reprice(id: string, caption: string, claimWord: string): void {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.sale = parseSale(caption, Math.max(1, item.figures.length), item.sale.mode === 'unclear' ? undefined : item.sale.mode);
+    for (const [index, figure] of item.figures.entries()) figure.price = priceAt(item.sale, index);
+    if (item.promptState === 'open') this.options.gate.suggest(id, suggestClaim(item.figures, item.sale, claimWord));
+    this.changed();
+  }
+
+  private markGone(id: string, availability: Exclude<Availability, 'open'>, why: string): void {
+    const item = this.items.get(id);
+    if (!item || item.availability !== 'open') return;
+    item.availability = availability;
+    this.takeAll(item);
+    if (this.options.gate.withdraw(id, why)) {
+      item.promptState = 'withdrawn';
+      item.note = why;
+    }
+    this.noteLoss(item);
+    this.changed();
+  }
+
+  private setPromptState(itemId: string, state: NonNullable<ItemView['promptState']>): void {
+    const item = this.items.get(itemId);
+    if (item) item.promptState = state;
+  }
+
+  private lotFor(ref: MessageRef, at: number, gapMs: number): string {
+    const seller = `${ref.groupId}|${ref.senderId}`;
+    const last = this.lastInLot.get(seller);
+    const lotId = last && at - last.at <= gapMs ? last.lotId : `${seller}|${at}`;
+    this.lastInLot.set(seller, { lotId, at });
+    return lotId;
+  }
+
+  private trim(): void {
+    if (this.items.size <= MAX_ITEMS) return;
+    const oldest = [...this.items.values()].sort((a, b) => a.timestamp - b.timestamp);
+    for (const item of oldest.slice(0, this.items.size - MAX_ITEMS)) {
+      if (item.promptState !== 'open') this.items.delete(item.id);
+    }
+  }
+
+  private changed(): void {
+    this.options.onChange?.();
+  }
+}
