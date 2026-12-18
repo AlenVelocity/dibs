@@ -1667,6 +1667,10 @@ input[type='text'].claim-text {
   margin-top: var(--s3);
 }
 
+.earlier-note {
+  margin-top: var(--s4);
+}
+
 /* ------------------------------------------------------------ collection */
 
 .pack {

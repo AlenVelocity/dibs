@@ -22,6 +22,8 @@ import { describeVerdict, type VisionVerdict } from './vision/provider.ts';
 
 /** Messages older than this when they arrive are history, not a live sale. */
 export const STALE_MS = 60_000;
+export const CLOSED_UNANSWERED = 'Dibs was closed before you answered.';
+export const CLOSED_UNCHECKED = 'Dibs was closed before this photo was checked.';
 const MAX_ITEMS = 600;
 const MAX_FIGURES = 40;
 
@@ -57,6 +59,7 @@ export interface EngineOptions {
 
 export interface EngineSnapshot {
   connection: ConnectionState;
+  /** Newest first. */
   items: ItemView[];
   prompts: PromptView[];
   ignored: { history: number; unwatched: number };
@@ -148,10 +151,40 @@ export class Engine {
   snapshot(): EngineSnapshot {
     return {
       connection: this.connection,
-      items: [...this.items.values()].sort((a, b) => b.timestamp - a.timestamp),
+      // Newest first. Photos posted in the same second stay in the order they arrived, last one first.
+      items: [...this.items.values()].reverse().sort((a, b) => b.timestamp - a.timestamp),
       prompts: this.options.gate.openPrompts(),
       ignored: { ...this.ignored },
     };
+  }
+
+  /**
+   * Puts back the feed kept from the last time the app ran, before anything
+   * new arrives. Nothing in it is asked about again: a question left open is
+   * closed, and a photo that was still being checked stays unchecked. A seller
+   * who is still posting carries on in the lot they were in.
+   */
+  restore(saved: readonly ItemView[]): void {
+    // Oldest first, so the order photos arrived in is the order they are held in.
+    const oldestFirst = [...saved].reverse().sort((a, b) => a.timestamp - b.timestamp);
+    for (const kept of oldestFirst) {
+      if (this.items.has(kept.id)) continue;
+      const item: ItemView = { ...kept, earlier: true };
+      if (item.promptState === 'open') {
+        item.promptState = 'withdrawn';
+        item.note = CLOSED_UNANSWERED;
+      }
+      if (item.status === 'checking') {
+        item.status = 'unchecked';
+        item.note = CLOSED_UNCHECKED;
+      }
+      this.items.set(item.id, item);
+      const seller = `${item.ref.groupId}|${item.ref.senderId}`;
+      const last = this.lastInLot.get(seller);
+      if (!last || item.timestamp >= last.at) this.lastInLot.set(seller, { lotId: item.lotId, at: item.timestamp });
+    }
+    this.trim();
+    this.changed();
   }
 
   availabilityOf(ref: MessageRef): Availability | 'unknown' {
@@ -274,6 +307,7 @@ export class Engine {
       promptState: null,
       claim: null,
       forwards: [],
+      earlier: false,
     };
     this.items.set(id, item);
     this.trim();

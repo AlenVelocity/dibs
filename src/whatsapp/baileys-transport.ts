@@ -284,6 +284,22 @@ export class BaileysTransport implements Transport {
     return this.originals.has(refKey(ref));
   }
 
+  /** The message a photo arrived as, so it can be kept with the feed between launches. */
+  original(ref: MessageRef): WAMessage | undefined {
+    return this.originals.get(refKey(ref));
+  }
+
+  /**
+   * Takes back a message kept from an earlier launch, so the photo can still
+   * be replied to or forwarded. Only the message that photo really was is
+   * accepted, and one already held is left as it is.
+   */
+  adoptOriginal(ref: MessageRef, message: WAMessage): boolean {
+    if (message.key?.remoteJid !== ref.groupId || message.key.id !== ref.messageId || !photoOnly(message)) return false;
+    if (!this.originals.has(refKey(ref))) this.remember(ref, message);
+    return true;
+  }
+
   async sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }> {
     const { sending } = this.options;
     if (!(typeof sending === 'function' ? sending() : sending)) throw new Error('This connection only reads from WhatsApp. Nothing was posted.');

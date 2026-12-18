@@ -179,6 +179,11 @@ export interface ItemView {
   claim: ClaimOutcome | null;
   /** The friends this photo was forwarded to. */
   forwards: ForwardNote[];
+  /**
+   * Kept from before the app was last closed. Nothing said about it in the
+   * group in between was seen, so it may have gone without Dibs knowing.
+   */
+  earlier: boolean;
 }
 
 export interface PromptView {

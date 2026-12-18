@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Classifier } from '../../src/core/classifier.ts';
 import { createDibs, type Dibs } from '../../src/core/compose.ts';
 import { DEMO_GROUPS, demoImages, teachDemo } from '../../src/core/demo.ts';
@@ -49,7 +50,8 @@ export function harness(options: { mode?: Settings['mode']; profile?: Profile; c
     vision,
     classifier: options.classifier,
     audit,
-    media: { put: () => 'image' },
+    // A photo's id is 32 hex characters, the way the app names its file.
+    media: { put: (image) => createHash('sha256').update(image.bytes).digest('hex').slice(0, 32) },
     settings: () => settings,
     profile: () => profile,
     now,

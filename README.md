@@ -32,6 +32,7 @@ Built and tested on made-up data:
 - Several linked accounts at once, each listening or not.
 - Per-group settings: which groups to watch, the claim word for each, the words other buyers use.
 - An activity log of every prompt, answer, send and forward, per account.
+- The feed is kept between launches, with its photos: the latest 600 per account, newest first. Nothing from an earlier launch is asked about again, but an older photo can still be replied to or forwarded from the feed.
 - Light, dark or automatic appearance, under Settings.
 - A choice of who recognises the photos: Claude, OpenAI or Gemini, each with its own API key and a fast, a balanced and a sharpest model. They are tried in the order you set, so a second service takes over when the first runs out of credit or does not answer.
 - A test runner that measures a vision model on photos you have sorted.
@@ -39,7 +40,7 @@ Built and tested on made-up data:
 Built, and so far only partly tried for real:
 
 - **Linking a WhatsApp account.** "Link with a QR code" shows a code from WhatsApp, and scanning it with the phone (Linked devices, Link a device) adds the account as a tab. It has been done once with a real account: the account linked, its groups were listed, and a photo posted in a watched group came up as a prompt. The automated tests use a stand-in connection (`tests/core/baileys-transport.test.ts`).
-- **Reading groups.** A linked account reads only the groups you switch on under Groups, and every group starts switched off. Photos posted in those groups from then on go to the service chosen in Settings, with your key. Earlier messages, other chats and groups that are off are never downloaded or sent anywhere.
+- **Reading groups.** A linked account reads only the groups you switch on under Groups, and every group starts switched off. Photos posted in those groups from then on go to the service chosen in Settings, with your key. Earlier messages, other chats and groups that are off are never downloaded or sent anywhere. The photos that are read stay in that account's folder on this computer, so the feed is still there the next time Dibs is opened. A photo is deleted when you clear the feed, when newer ones push it out, or when you remove the account. Photos posted while Dibs was closed are not fetched afterwards.
 - **Posting.** A linked WhatsApp account starts in practice, where nothing is posted. Under Settings, each account has a Practice / Live choice; in Live, pressing Send on a prompt posts your reply to that item in the group. The automated tests post through a stand-in connection. A reply has not yet been posted to a real group from Dibs, so make the first one where a stray "Sold" does no harm.
 - **Forwarding.** Tested through the stand-in connection only. In practice nothing is forwarded; in Live, pressing the forward button sends the photo to the people ticked. No photo has been forwarded to a real number from Dibs yet, so try the first one on a friend who will tell you what arrived.
 - **Profile pictures.** Groups, your own account and the people you can forward to show their WhatsApp profile picture. A picture is asked for the first time its badge is on screen, one at a time, and kept in that account's folder for a week before it is checked again. It comes from WhatsApp's own servers and goes nowhere else. Someone with no picture, or who hides it from you, keeps their initials. Looking at a picture sends nothing to the group or the person.
@@ -155,6 +156,10 @@ vision-key*.bin       the API keys, encrypted, one file per service
 accounts.json         which accounts are linked and whether each is listening
 accounts/<id>/        one folder per account: settings.json (groups, practice or live), activity.jsonl,
                       people.json (the account's contacts, and who you forwarded to lately)
+accounts/<id>/feed.json  the account's feed: what each photo was, its price and where it stands
+accounts/<id>/photos/    the photos in that feed, one file each
+accounts/<id>/originals/ a WhatsApp account only: the message each photo arrived as, which is what
+                      WhatsApp needs to reply to it or forward it after a restart
 accounts/<id>/pictures/  profile pictures of the account's groups and people, as fetched
 accounts/<id>/auth/   a WhatsApp account's session, so it stays linked between launches
 ```

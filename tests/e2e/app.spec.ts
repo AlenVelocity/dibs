@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -152,6 +152,12 @@ test('practice: get ready without an account, link one, edit the reply, and send
 
     await card.getByRole('button', { name: 'Skip' }).click();
     await expect(heading(card)).toHaveText('Pikachu');
+    // While the lot is still coming in, each new photo goes in ahead of the ones before it.
+    const bazaar = main.locator('.lot', { hasText: 'Brick Bazaar (demo)' }).locator('.tile-name');
+    await expect(async () => {
+      const arrived = await bazaar.allTextContents();
+      expect(arrived.slice(arrived.indexOf('Pikachu'))).toEqual(['Pikachu', 'Tanjiro (Demon Slayer)', 'Cloud Strife']);
+    }).toPass({ timeout: 5000 });
     await card.getByRole('button', { name: 'Send (practice)' }).click();
     await expect(heading(card)).not.toHaveText('Pikachu');
 
@@ -189,6 +195,42 @@ test('practice: get ready without an account, link one, edit the reply, and send
 
     await expect(main.locator('.tile')).toHaveCount(15);
     await expect(main.locator('.lot')).toHaveCount(2);
+    // Newest first: the last photo posted is the first tile, the lot it is in leads, and the first photo posted is last in its lot.
+    const tileNames = main.locator('.tile-name');
+    await expect(main.locator('.lot-head h3')).toHaveText([/Minifig Market \(demo\)$/, /Brick Bazaar \(demo\)$/]);
+    await expect(tileNames).toHaveText([
+      'Joker',
+      'Link and Princess Zelda',
+      'Jack Frost',
+      'Joker',
+      'Sora (Kingdom Hearts)',
+      'Link',
+      'Cloud Strife and Tifa Lockhart',
+      'astronaut in a white suit',
+      'Squall Leonhart',
+      'Gojo (Jujutsu Kaisen)',
+      'Sephiroth',
+      'unknown knight in a grey helmet',
+      'Pikachu',
+      'Tanjiro (Demon Slayer)',
+      'Cloud Strife',
+    ]);
+    // The same goes for what is left when only the wanted ones are shown.
+    await main.getByRole('button', { name: 'Wanted', exact: true }).click();
+    await expect(tileNames).toHaveText([
+      'Joker',
+      'Link and Princess Zelda',
+      'Jack Frost',
+      'Joker',
+      'Link',
+      'Cloud Strife and Tifa Lockhart',
+      'Squall Leonhart',
+      'Sephiroth',
+      'Pikachu',
+      'Cloud Strife',
+    ]);
+    await main.getByRole('button', { name: 'Everything', exact: true }).click();
+    await expect(main.locator('.tile')).toHaveCount(15);
     await expect(main.locator('.tile', { hasText: 'Pikachu' }).locator('.flag')).toHaveText('Practice');
     await expect(main.locator('.tile', { hasText: 'Sephiroth' }).locator('.flag')).toHaveText('Missed');
     await expect(main.locator('.tile', { hasText: 'Cloud Strife and Tifa Lockhart' }).locator('.flag')).toHaveText('Practice');
@@ -655,5 +697,103 @@ test('forwarding: search 300 contacts, tick several, and pass a photo on from th
     await expect(picker).toContainText('Nobody called “aunt”.');
   } finally {
     await app.close();
+  }
+});
+
+test('the feed is kept between launches, with its photos, and an older photo can still be replied to', async () => {
+  const first = await launch();
+  const { userData } = first;
+  const feedFile = () => json(userData, 'accounts', 'demo-alex', 'feed.json');
+  const photos = () => readdirSync(join(userData, 'accounts', 'demo-alex', 'photos'));
+  const tileNames = (main: Page) => main.locator('.tile-name');
+  let left: string[] = [];
+  try {
+    const { main, card } = first;
+    await addPack(main);
+    await link(main, ALEX);
+    await main.getByRole('button', { name: 'Run a practice lot' }).click();
+    await expect(heading(card)).toHaveText('Cloud Strife');
+    await card.getByRole('button', { name: 'Send (practice)' }).click();
+    // Everything else goes unanswered. The last question is still open when the app is closed.
+    await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
+    await expect(main.locator('.tile')).toHaveCount(15);
+    await expect(main.locator('.tile.is-asking')).not.toHaveCount(0);
+    left = await tileNames(main).allTextContents();
+    // The feed and each photo are files in the account's folder.
+    await expect.poll(() => feedFile()?.items.length).toBe(15);
+    await expect.poll(() => feedFile()?.items.some((item: { promptState: string }) => item.promptState === 'open')).toBe(true);
+    expect(photos()).toHaveLength(15);
+  } finally {
+    await first.app.close();
+  }
+
+  const second = await launch({}, userData);
+  try {
+    const { app, main, card } = second;
+    await tab(main, ALEX).click();
+    await nav(main, 'Feed');
+    // The same photos in the same order, newest first, each with its picture.
+    await expect(tileNames(main)).toHaveText(left);
+    for (const img of await main.locator('.tile img').all()) {
+      await img.scrollIntoViewIfNeeded();
+      await expect(img).toHaveJSProperty('complete', true);
+      expect(await img.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+    }
+    await expect(main.locator('.tile', { hasText: /^650.*Cloud Strife/ }).locator('.flag')).toHaveText('Practice');
+    await expect(main.locator('.tile', { hasText: 'Sephiroth' }).locator('.flag')).toHaveText('Missed');
+    // Nothing from last time is asked about again.
+    expect(await cardVisible(app)).toBe(false);
+    await expect(main.locator('.tile.is-asking')).toHaveCount(0);
+    await expect(main.locator('.nav .count')).toHaveCount(0);
+
+    // An older photo can still be answered from the feed, with a word that it may have gone.
+    await main.locator('.tile', { hasText: 'Link and Princess Zelda' }).click();
+    const detail = main.locator('.detail');
+    await expect(detail).toContainText('Posted before Dibs was last closed.');
+    // It was open when the app closed. That is said once, not again as a note.
+    await expect(detail.getByText('Dibs was closed before you answered.')).toHaveCount(1);
+    await main.locator('.feed .view').evaluate((view) => view.scrollTo(0, 0));
+    await shot(main, '21-feed-kept');
+    await detail.getByRole('button', { name: 'Reply to this photo' }).click();
+    await expect(reply(main)).toHaveValue('Sold');
+    await detail.getByRole('button', { name: 'Send (practice)' }).click();
+    await expect(main.locator('.tile', { hasText: 'Link and Princess Zelda' }).locator('.flag')).toHaveText('Practice');
+    await expect(detail).not.toContainText('Posted before Dibs was last closed.');
+    expect(await cardVisible(app)).toBe(false);
+
+    // What arrives now goes on top of what was kept. The sellers are still posting, so it is in their same lots.
+    await main.getByRole('button', { name: 'Run a practice lot' }).click();
+    await expect(heading(card)).toHaveText('Cloud Strife');
+    await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
+    await skipTo(card, 'Joker');
+    await card.getByRole('button', { name: 'Skip' }).click();
+    await expect(main.locator('.tile')).toHaveCount(30);
+    await expect(main.locator('.lot')).toHaveCount(2);
+    const lotNames = (group: string) => main.locator('.lot', { hasText: group }).locator('.tile-name').allTextContents();
+    const market = await lotNames('Minifig Market (demo)');
+    const bazaar = await lotNames('Brick Bazaar (demo)');
+    expect(market.slice(6)).toEqual(left.slice(0, 6));
+    expect(bazaar.slice(9)).toEqual(left.slice(6));
+    expect([...market.slice(0, 6), ...bazaar.slice(0, 9)]).toEqual(left);
+    await expect.poll(() => feedFile()?.items.length).toBe(30);
+    // The two runs show the same fifteen pictures, so there are still fifteen files.
+    expect(photos()).toHaveLength(15);
+
+    // Clearing the feed takes the photos off the disk as well.
+    await main.getByRole('button', { name: 'Clear' }).click();
+    await expect(main.getByRole('heading', { name: 'Nothing has come through yet' })).toBeVisible();
+    await expect.poll(() => feedFile()?.items).toEqual([]);
+    expect(photos()).toEqual([]);
+  } finally {
+    await second.app.close();
+  }
+
+  const third = await launch({}, userData);
+  try {
+    await tab(third.main, ALEX).click();
+    await nav(third.main, 'Feed');
+    await expect(third.main.getByRole('heading', { name: 'Nothing has come through yet' })).toBeVisible();
+  } finally {
+    await third.app.close();
   }
 });

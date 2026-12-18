@@ -106,7 +106,8 @@ export function PriceTag({ item }: { item: ItemView }) {
 export function Photo({ item, children }: { item: ItemView; children?: React.ReactNode }) {
   return (
     <div className="photo">
-      <img src={mediaUrl(item.imageId)} alt={item.identified ?? 'Figure posted for sale'} draggable={false} />
+      {/* The feed keeps hundreds of photos between launches. Each is read from disk only once it is scrolled to. */}
+      <img src={mediaUrl(item.imageId)} alt={item.identified ?? 'Figure posted for sale'} draggable={false} loading="lazy" decoding="async" />
       <PriceTag item={item} />
       {children}
     </div>
@@ -212,7 +213,7 @@ export function itemStanding(item: ItemView): string {
   if (item.status === 'maybe') return 'A weak match, so Dibs did not interrupt you.';
   if (item.status === 'skip') return item.note ?? 'Not on your list.';
   if (item.status === 'checking') return 'Dibs is looking at the photo.';
-  return item.note ?? 'Still available.';
+  return item.note ?? (item.earlier ? 'Still up when Dibs was last open.' : 'Still available.');
 }
 
 /** How many people the list draws at once. Typing narrows it down to the rest. */

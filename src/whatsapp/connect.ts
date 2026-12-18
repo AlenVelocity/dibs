@@ -2,7 +2,9 @@ import makeWASocket, {
   Browsers,
   downloadMediaMessage,
   makeCacheableSignalKeyStore,
+  proto,
   useMultiFileAuthState,
+  type WAMessage,
   type WASocket,
 } from 'baileys';
 import type { WaSocket } from './baileys-transport.ts';
@@ -31,6 +33,18 @@ function logger(): ILogger {
     error: print('error'),
   };
   return self;
+}
+
+/** A message as bytes, in WhatsApp's own encoding, for keeping on disk. */
+export const packMessage = (message: WAMessage): Uint8Array => proto.WebMessageInfo.encode(message).finish();
+
+/** The message those bytes were. Null if they are not one. */
+export function unpackMessage(bytes: Uint8Array): WAMessage | null {
+  try {
+    return proto.WebMessageInfo.decode(bytes) as WAMessage;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -1,4 +1,7 @@
-import type { WAMessage } from 'baileys';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { generateForwardMessageContent, generateWAMessageFromContent, type WAMessage } from 'baileys';
 import { describe, expect, it } from 'vitest';
 import { createDibs } from '../../src/core/compose.ts';
 import { demoImages, teachDemo } from '../../src/core/demo.ts';
@@ -7,6 +10,8 @@ import { defaultGroupSettings, defaultSettings } from '../../src/core/settings.t
 import { MemoryAuditLog, type GroupInfo, type TransportEvent } from '../../src/core/types.ts';
 import { StubVisionProvider } from '../../src/core/vision/stub.ts';
 import { BaileysTransport, type WaEvents, type WaSocket } from '../../src/whatsapp/baileys-transport.ts';
+import { packMessage, unpackMessage } from '../../src/whatsapp/connect.ts';
+import { KeptOriginals } from '../../src/whatsapp/originals.ts';
 import { jrpgProfile } from './helpers.ts';
 
 const SALE = '120363000000000001@g.us';
@@ -295,6 +300,70 @@ describe('posting through WhatsApp', () => {
     wa.fire('connection.update', { connection: 'close' });
     await expect(wa.transport.sendQuotedText(ref, 'Sold')).rejects.toThrow('not connected');
     expect(wa.calls.sent).toHaveLength(1);
+  });
+
+  it('can still quote and forward a photo from an earlier launch once its message is handed back', async () => {
+    const before = await connected({ sending: true });
+    before.upsert([photo('A1', { caption: '650' })]);
+    await before.transport.settled();
+    // What is written to the account's folder: the message in WhatsApp's own encoding.
+    const bytes = packMessage(before.transport.original(ref)!);
+    expect(before.transport.original({ ...ref, messageId: 'unknown' })).toBeUndefined();
+
+    const after = await connected({ sending: true });
+    expect(after.transport.canQuote(ref)).toBe(false);
+    const message = unpackMessage(bytes)!;
+    // A kept message is only taken for the photo it really was.
+    expect(after.transport.adoptOriginal({ ...ref, messageId: 'A2' }, message)).toBe(false);
+    expect(after.transport.adoptOriginal(ref, reply('A1', null, 'not a photo'))).toBe(false);
+    expect(after.transport.canQuote(ref)).toBe(false);
+    expect(after.transport.adoptOriginal(ref, message)).toBe(true);
+    expect(after.calls.sent).toEqual([]);
+
+    await expect(after.transport.sendQuotedText(ref, 'Sold')).resolves.toEqual({ messageId: 'sent-1' });
+    const { quoted } = after.calls.sent[0]!;
+    expect(quoted.key).toMatchObject({ remoteJid: SALE, id: 'A1', participant: SELLER });
+    expect(quoted.message?.imageMessage?.caption).toBe('650');
+    // Baileys builds a reply that quotes that photo from it, and a forward of the photo alone.
+    const built = generateWAMessageFromContent(SALE, { extendedTextMessage: { text: 'Sold' } }, { quoted, userJid: '919800000009@s.whatsapp.net' });
+    expect(built.message?.extendedTextMessage?.contextInfo).toMatchObject({ stanzaId: 'A1', participant: SELLER });
+    expect(built.message?.extendedTextMessage?.contextInfo?.quotedMessage?.imageMessage?.caption).toBe('650');
+
+    await expect(after.transport.forwardMessage(ref, '919800000001')).resolves.toEqual({ messageId: 'forward-1' });
+    expect(generateForwardMessageContent(after.calls.forwarded[0]!.message, false).imageMessage?.caption).toBe('650');
+
+    expect(unpackMessage(new Uint8Array([255, 255, 255]))).toBeNull();
+  });
+
+  it('keeps the feed’s messages in the account’s folder, and only those', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dibs-originals-'));
+    const kept = (id: string) => ({ id: `${SALE}|${id}`, ref: { ...ref, messageId: id } });
+
+    const before = await connected({ sending: true });
+    before.upsert([photo('A1', { caption: '650' }), photo('A2'), photo('A3')]);
+    await before.transport.settled();
+    const first = new KeptOriginals(dir, before.transport);
+    first.save([kept('A1'), kept('A2'), kept('never-arrived')]);
+    expect(readdirSync(dir)).toHaveLength(2);
+    // Nothing readable about the group or the message is in a file's name.
+    expect(readdirSync(dir).every((name) => /^[0-9a-f]{32}\.bin$/.test(name))).toBe(true);
+
+    // The next launch: a new connection that has seen nothing yet.
+    const after = await connected({ sending: true });
+    const second = new KeptOriginals(dir, after.transport);
+    second.restore([kept('A1'), kept('A2'), kept('A3')]);
+    expect(['A1', 'A2', 'A3'].map((id) => after.transport.canQuote(kept(id).ref))).toEqual([true, true, false]);
+    await expect(after.transport.sendQuotedText(kept('A1').ref, 'Sold')).resolves.toEqual({ messageId: 'sent-1' });
+    expect(after.calls.sent[0]!.quoted.message?.imageMessage?.caption).toBe('650');
+
+    // A photo that left the feed takes its message with it. A file that is not a message is passed over.
+    second.keepOnly([kept('A1')]);
+    expect(readdirSync(dir)).toHaveLength(1);
+    writeFileSync(join(dir, readdirSync(dir)[0]!), new Uint8Array([255, 255, 255]));
+    const third = await connected({ sending: true });
+    new KeptOriginals(dir, third.transport).restore([kept('A1')]);
+    expect(third.transport.canQuote(kept('A1').ref)).toBe(false);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

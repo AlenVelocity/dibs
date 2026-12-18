@@ -37,9 +37,6 @@ export function useNow(everyMs: number): number {
   return now;
 }
 
-export const clockTime = (ms: number): string =>
-  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
 /*
  * Profile pictures. A picture is asked for only once its badge is on screen,
  * and looked at again when the main process says that one has arrived.

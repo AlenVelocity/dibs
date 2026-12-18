@@ -86,6 +86,11 @@ export class MockTransport implements Transport {
     return this.quotable.has(refKey(ref));
   }
 
+  /** Makes a photo from an earlier launch quotable again, the way a kept original does for WhatsApp. */
+  keep(ref: MessageRef): void {
+    this.quotable.add(refKey(ref));
+  }
+
   async sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }> {
     if (this.nextSendError) {
       const { message, certain } = this.nextSendError;

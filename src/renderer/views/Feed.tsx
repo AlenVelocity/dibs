@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import type { ItemView } from '../../core/types.ts';
 import { VISION_CATALOGUE } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
+import { lotsOf } from '../../shared/lots.ts';
+import { dayTime } from '../../shared/when.ts';
 import {
   Avatar,
   ClaimBox,
@@ -17,27 +19,7 @@ import {
   Strip,
   Studs,
 } from '../components.tsx';
-import { clockTime, dibs } from '../state.ts';
-
-interface Lot {
-  id: string;
-  groupId: string;
-  groupName: string;
-  startedAt: number;
-  items: ItemView[];
-}
-
-function lotsOf(items: ItemView[]): Lot[] {
-  const lots = new Map<string, Lot>();
-  for (const item of items) {
-    const lot = lots.get(item.lotId) ?? { id: item.lotId, groupId: item.ref.groupId, groupName: item.groupName, startedAt: item.timestamp, items: [] };
-    lot.items.push(item);
-    lot.startedAt = Math.min(lot.startedAt, item.timestamp);
-    lots.set(item.lotId, lot);
-  }
-  for (const lot of lots.values()) lot.items.sort((a, b) => a.timestamp - b.timestamp);
-  return [...lots.values()].sort((a, b) => b.startedAt - a.startedAt);
-}
+import { dibs } from '../state.ts';
 
 const isWanted = (item: ItemView) => item.status === 'match' || item.status === 'maybe';
 
@@ -138,7 +120,8 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
             <dd>None written on the photo. Dibs counted left to right.</dd>
           </div>
         )}
-        {item.note && !item.claim && item.availability === 'open' && !item.missed && item.status !== 'skip' && (
+        {/* Left out when "Where it stands" already says the same thing. */}
+        {item.note && item.note !== itemStanding(item) && !item.claim && item.availability === 'open' && !item.missed && item.status !== 'skip' && (
           <div>
             <dt>Note</dt>
             <dd>{item.note}</dd>
@@ -147,7 +130,7 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
         <div>
           <dt>Posted</dt>
           <dd className="num">
-            {item.groupName}, {clockTime(item.timestamp)}
+            {item.groupName}, {dayTime(item.timestamp)}
           </dd>
         </div>
         {item.forwards.length > 0 && (
@@ -156,7 +139,7 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
             <dd>
               {item.forwards.map((note) => (
                 <span key={`${note.phone}-${note.at}`} className="forward-note">
-                  {note.to}, <span className="num">{clockTime(note.at)}</span>
+                  {note.to}, <span className="num">{dayTime(note.at)}</span>
                   {note.practice ? ' (practice, not sent)' : ''}
                 </span>
               ))}
@@ -164,6 +147,10 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
           </div>
         )}
       </dl>
+      {/* Whatever was said about an older photo while the app was closed was not seen. */}
+      {item.earlier && (prompt || canReply) && !forwarding && (
+        <p className="muted small earlier-note">Posted before Dibs was last closed. It may have gone since, so check the group first.</p>
+      )}
       {prompt && (
         <ClaimBox
           key={prompt.id}
@@ -367,7 +354,7 @@ export function Feed({
                     {lot.groupName}
                   </h3>
                   <span className="num">
-                    {lot.items.length} {lot.items.length === 1 ? 'figure' : 'figures'} · {clockTime(lot.startedAt)}
+                    {lot.items.length} {lot.items.length === 1 ? 'figure' : 'figures'} · {dayTime(lot.latestAt)}
                   </span>
                 </div>
                 <div className="sheet">

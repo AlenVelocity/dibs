@@ -1,0 +1,86 @@
+import { z } from 'zod';
+import { CONFIDENCE_LEVELS, refKey, REFUSAL_TEXT, type ItemView, type RefusalReason } from './types.ts';
+
+/**
+ * The feed as it is kept on disk between launches: the photos' details, not
+ * the photos themselves, which are files beside it named by `imageId`.
+ */
+
+const BestSchema = z.object({
+  interestId: z.string(),
+  interestName: z.string(),
+  character: z.string().nullable(),
+  confidence: z.enum(CONFIDENCE_LEVELS),
+  reason: z.string(),
+});
+
+const FigureSchema = z.object({
+  number: z.number(),
+  crossedOut: z.boolean(),
+  takenBy: z.enum(['other', 'me']).nullable(),
+  identified: z.string(),
+  outcome: z.enum(['match', 'maybe', 'skip']),
+  best: BestSchema.nullable(),
+  price: z.number().nullable(),
+});
+
+const ClaimSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('sent'), at: z.number(), text: z.string(), sentMessageId: z.string() }),
+  z.object({ kind: z.literal('practice'), at: z.number(), text: z.string() }),
+  z.object({ kind: z.literal('failed'), at: z.number(), message: z.string() }),
+  z.object({ kind: z.literal('refused'), at: z.number(), reason: z.enum(Object.keys(REFUSAL_TEXT) as [RefusalReason, ...RefusalReason[]]) }),
+]);
+
+const ItemSchema = z.object({
+  id: z.string().min(1),
+  ref: z.object({ groupId: z.string().min(1), messageId: z.string().min(1), senderId: z.string() }),
+  groupName: z.string(),
+  lotId: z.string().min(1),
+  timestamp: z.number().finite(),
+  // The photo's file is named by this, so it can only be what the app itself would have made.
+  imageId: z.string().regex(/^[0-9a-f]{32}$/),
+  status: z.enum(['checking', 'match', 'maybe', 'skip', 'unchecked', 'error']),
+  identified: z.string().nullable(),
+  figures: z.array(FigureSchema),
+  numbered: z.boolean(),
+  sale: z.object({
+    mode: z.enum(['single', 'each', 'set', 'unclear']),
+    prices: z.array(z.number()),
+    total: z.number().nullable(),
+    caption: z.string().nullable(),
+  }),
+  best: BestSchema.nullable(),
+  note: z.string().nullable(),
+  availability: z.enum(['open', 'claimed-by-other', 'claimed-by-me', 'removed']),
+  missed: z.boolean(),
+  promptState: z.enum(['open', 'declined', 'expired', 'withdrawn', 'approved']).nullable(),
+  claim: ClaimSchema.nullable(),
+  forwards: z.array(z.object({ to: z.string(), phone: z.string(), at: z.number(), practice: z.boolean() })),
+  earlier: z.boolean(),
+});
+
+// The file and the feed describe the same thing. If one gains a field, this stops compiling until the other has it.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const sameShape: Same<z.infer<typeof ItemSchema>, ItemView> = true;
+void sameShape;
+
+/** What is written to the file. `items` is the feed, newest first. */
+export const packFeed = (items: readonly ItemView[]): { version: 1; items: readonly ItemView[] } => ({ version: 1, items });
+
+/**
+ * Reads a kept feed, newest first as it was written. A photo whose details no
+ * longer make sense is left out; the rest are kept. Throws if this is not a
+ * feed file at all.
+ */
+export function readFeed(raw: unknown): ItemView[] {
+  const file = z.object({ version: z.literal(1), items: z.array(z.unknown()) }).parse(raw);
+  const seen = new Set<string>();
+  const items: ItemView[] = [];
+  for (const entry of file.items) {
+    const item = ItemSchema.safeParse(entry);
+    if (!item.success || item.data.id !== refKey(item.data.ref) || seen.has(item.data.id)) continue;
+    seen.add(item.data.id);
+    items.push(item.data);
+  }
+  return items;
+}

@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage
 import QRCode from 'qrcode';
 import { Classifier } from '../core/classifier.ts';
 import { createDibs } from '../core/compose.ts';
+import { packFeed, readFeed } from '../core/feed-file.ts';
 import { DEMO_ACCOUNTS, DEMO_CONTACTS, demoImages, demoPicture, demoScenario, teachDemo, type DemoAccount } from '../core/demo.ts';
 import { emptyProfile, normalize, ProfileSchema, type Profile } from '../core/interests.ts';
 import { MockTransport } from '../core/mock-transport.ts';
@@ -41,6 +42,7 @@ import {
 import { itemName } from '../shared/naming.ts';
 import { BaileysTransport } from '../whatsapp/baileys-transport.ts';
 import { beginLink, openSocket } from '../whatsapp/connect.ts';
+import { KeptOriginals } from '../whatsapp/originals.ts';
 
 const env = process.env;
 if (env['DIBS_USER_DATA']) app.setPath('userData', env['DIBS_USER_DATA']);
@@ -108,20 +110,73 @@ class FileAuditLog implements AuditLog {
   }
 }
 
-/** Photos for the items on screen, served to the windows by id. */
-class MemoryMedia {
-  private readonly images = new Map<string, ItemImage>();
+/**
+ * The photos of the items in an account's feed, served to the windows by id.
+ * Each is a file in the account's folder, named by what is in it, so the feed
+ * still has its pictures the next time the app is opened. A photo is deleted
+ * once nothing in the feed shows it.
+ */
+class PhotoStore {
+  private readonly dir: string;
+  /** Id to file name. The part after the id says what kind of image it is. */
+  private readonly files = new Map<string, string>();
+  /** Photos that could not be written, held so they still show until the app is closed. */
+  private readonly unsaved = new Map<string, ItemImage>();
+  private closed = false;
+
+  constructor(dir: string) {
+    this.dir = dir;
+    mkdirSync(dir, { recursive: true });
+    for (const name of readdirSync(dir)) {
+      const id = /^([0-9a-f]{32})\.[a-z0-9.+-]{1,40}$/.exec(name)?.[1];
+      if (id) this.files.set(id, name);
+    }
+  }
 
   put(image: ItemImage): string {
     const id = createHash('sha256').update(image.bytes).digest('hex').slice(0, 32);
-    this.images.delete(id);
-    this.images.set(id, image);
-    if (this.images.size > 800) this.images.delete(this.images.keys().next().value as string);
+    if (this.files.has(id) || this.unsaved.has(id)) return id;
+    const name = `${id}.${/^image\/([a-z0-9.+-]{1,40})$/.exec(image.mime.toLowerCase())?.[1] ?? 'bin'}`;
+    try {
+      if (this.closed) throw new Error('This account was removed.');
+      writeFileSync(join(this.dir, name), image.bytes, { mode: 0o600 });
+      this.files.set(id, name);
+    } catch {
+      // A full disk must not lose the photo that is being asked about.
+      this.unsaved.set(id, image);
+      if (this.unsaved.size > 800) this.unsaved.delete(this.unsaved.keys().next().value as string);
+    }
     return id;
   }
 
+  has(id: string): boolean {
+    return this.files.has(id) || this.unsaved.has(id);
+  }
+
   get(id: string): ItemImage | undefined {
-    return this.images.get(id);
+    const name = this.files.get(id);
+    if (!name) return this.unsaved.get(id);
+    const kind = name.slice(id.length + 1);
+    try {
+      return { mime: kind === 'bin' ? 'application/octet-stream' : `image/${kind}`, bytes: readFileSync(join(this.dir, name)) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Deletes every photo the feed no longer shows. */
+  keepOnly(ids: ReadonlySet<string>): void {
+    for (const [id, name] of this.files) {
+      if (ids.has(id)) continue;
+      rmSync(join(this.dir, name), { force: true });
+      this.files.delete(id);
+    }
+    for (const id of this.unsaved.keys()) if (!ids.has(id)) this.unsaved.delete(id);
+  }
+
+  /** Stops writing to disk. For an account that is being removed along with its files. */
+  close(): void {
+    this.closed = true;
   }
 }
 
@@ -150,7 +205,13 @@ interface Session {
   settingsFile: string;
   settings: AccountSettings;
   groups: GroupInfo[];
-  media: MemoryMedia;
+  media: PhotoStore;
+  /** The feed as it is kept between launches, and what of it is on disk already. */
+  feedFile: string;
+  feedSaving: ReturnType<typeof setTimeout> | null;
+  feedSaved: { json: string; ids: Set<string> };
+  /** Only on WhatsApp accounts: the messages the photos arrived as, so an older photo can still be replied to. */
+  originals: KeptOriginals | null;
   audit: FileAuditLog;
   transport: Transport;
   /** Whether "live" can be chosen for this account at all. */
@@ -350,7 +411,7 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
     const settings = readJson(file, (raw) => AccountSettingsSchema.parse(raw), defaultAccountSettings);
     const canSend = account.kind === 'practice' ? PRACTICE_SENDING : WHATSAPP_SENDING;
     if (!canSend) settings.mode = 'practice';
-    const media = new MemoryMedia();
+    const media = new PhotoStore(join(dir, 'photos'));
     const audit = new FileAuditLog(join(dir, 'activity.jsonl'));
     const peopleFile = join(dir, 'people.json');
     const people = readJson(peopleFile, (raw) => PeopleFileSchema.parse(raw), emptyPeople);
@@ -392,6 +453,10 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
       settings,
       groups: [],
       media,
+      feedFile: join(dir, 'feed.json'),
+      feedSaving: null,
+      feedSaved: { json: '', ids: new Set() },
+      originals: whatsapp ? new KeptOriginals(join(dir, 'originals'), whatsapp) : null,
       audit,
       transport,
       canSend,
@@ -411,7 +476,10 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
         audit,
         settings: () => settingsFor(shared, opened.settings),
         profile: () => profile,
-        onChange: scheduleBroadcast,
+        onChange: () => {
+          scheduleBroadcast();
+          saveFeedSoon(opened);
+        },
         onPrompt: () => {
           if (shared.prompt.sound && !QUIET) shell.beep();
         },
@@ -424,6 +492,7 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
     };
 
     sessions.set(account.id, opened);
+    restoreFeed(opened);
     if (listening) await opened.dibs.engine.start();
     // A practice account knows its groups at once. A WhatsApp account reports them when it connects.
     if (mock) adoptGroups(opened, await mock.listGroups());
@@ -487,6 +556,55 @@ function openPictures(accountId: string, dir: string | null, whatsapp: BaileysTr
     ready: () => sessions.has(accountId) && whatsapp.connected,
     onChange: changed,
   });
+}
+
+/**
+ * Puts back the feed kept from the last time the app was open, with its
+ * photos. For a WhatsApp account the messages those photos arrived as come
+ * back too, so one can still be replied to or forwarded. Nothing is asked
+ * about again, and nothing here talks to WhatsApp.
+ */
+function restoreFeed(target: Session): void {
+  // A photo whose file has gone is left out: there would be nothing to show.
+  const items = readJson(target.feedFile, readFeed, () => []).filter((item) => target.media.has(item.imageId));
+  for (const item of items) target.practice?.transport.keep(item.ref);
+  target.originals?.restore(items);
+  target.dibs.engine.restore(items);
+  sweepFeedFiles(target);
+}
+
+/** Deletes the photos and kept messages of anything that is no longer in the feed. */
+function sweepFeedFiles(target: Session): void {
+  const { items } = target.dibs.engine.snapshot();
+  target.media.keepOnly(new Set(items.map((item) => item.imageId)));
+  target.originals?.keepOnly(items);
+}
+
+/** Writes the feed to the account's folder, so it is there the next time the app is opened. */
+function saveFeed(target: Session): void {
+  if (target.feedSaving) clearTimeout(target.feedSaving);
+  target.feedSaving = null;
+  if (!sessions.has(target.account.id)) return;
+  const { items } = target.dibs.engine.snapshot();
+  try {
+    target.originals?.save(items);
+    const json = JSON.stringify(packFeed(items));
+    if (json === target.feedSaved.json) return;
+    writeFileSync(`${target.feedFile}.tmp`, json, { mode: 0o600 });
+    renameSync(`${target.feedFile}.tmp`, target.feedFile);
+    const ids = new Set(items.map((item) => item.id));
+    const dropped = [...target.feedSaved.ids].some((id) => !ids.has(id));
+    target.feedSaved = { json, ids };
+    // Cleared, or pushed out by newer photos: their files go too.
+    if (dropped) sweepFeedFiles(target);
+  } catch {
+    // A disk that is full or gone must not stop the app. The next change tries again.
+  }
+}
+
+/** A busy sale changes the feed many times a second, so it is written a moment after things happen. */
+function saveFeedSoon(target: Session): void {
+  target.feedSaving ??= setTimeout(() => saveFeed(target), 500);
 }
 
 /** Whether a window may be shown this picture: only the account's own groups, its people, and itself. */
@@ -702,10 +820,12 @@ async function start(): Promise<void> {
     clearInterval(target.ticker);
     target.pictures.stop();
     target.audit.close();
+    target.media.close();
+    if (target.feedSaving) clearTimeout(target.feedSaving);
     // Take the device off the phone's list too, where WhatsApp can be reached. Not worth hanging on.
     if (target.whatsapp) await Promise.race([target.whatsapp.unlink(), new Promise((resolve) => setTimeout(resolve, 4000))]);
     await stopListening(target);
-    // Its group settings and activity go with it. The collection and key are not the account's.
+    // Its group settings, feed, photos and activity go with it. The collection and key are not the account's.
     rmSync(accountDir(target.account.id), { recursive: true, force: true });
     saveRegistry();
     scheduleBroadcast();
@@ -838,7 +958,12 @@ async function start(): Promise<void> {
     scheduleBroadcast();
   });
 
-  handle('feed:clear', (accountId: string) => linked(accountId).dibs.engine.clear());
+  handle('feed:clear', (accountId: string) => {
+    const target = linked(accountId);
+    target.dibs.engine.clear();
+    // Written at once, so the photos are off the disk when the feed is seen to be empty.
+    saveFeed(target);
+  });
 
   handle('key:set', async (chosen: VisionService, key: string): Promise<SaveResult> => {
     if (!isVisionService(chosen)) return { ok: false, error: 'Unknown service.' };
@@ -1089,6 +1214,8 @@ function syncPromptWindow(snapshot: AppState): void {
 let quitting = false;
 app.on('before-quit', () => {
   quitting = true;
+  // Anything that changed in the last moment is written before the app goes.
+  for (const session of sessions.values()) saveFeed(session);
 });
 
 if (!app.requestSingleInstanceLock()) {

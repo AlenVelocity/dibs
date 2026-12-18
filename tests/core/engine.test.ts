@@ -95,6 +95,16 @@ describe('spotting', () => {
     expect(second.lotId).toBe(first.lotId);
     expect(third.lotId).not.toBe(first.lotId);
   });
+
+  it('hands the feed over newest first, and photos posted in the same second last one first', async () => {
+    const h = harness();
+    await h.post('cloud');
+    await h.post('tanjiro');
+    h.clock.now += 1000;
+    await h.post('pikachu');
+    await h.post('knight');
+    expect(h.dibs.engine.snapshot().items.map((item) => item.ref.messageId)).toEqual(['m-knight', 'm-pikachu', 'm-tanjiro', 'm-cloud']);
+  });
 });
 
 describe('claiming', () => {
