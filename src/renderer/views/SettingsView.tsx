@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
+import { cleanPhone } from '../../core/forward.ts';
 import { APPEARANCES, type AccountSettings, type SharedSettings } from '../../core/settings.ts';
-import { roughCostPerThousand, TIER_NAME, VISION_CATALOGUE, VISION_SERVICES, type VisionService } from '../../core/vision/models.ts';
+import { roughCostPerThousand, TIER_NAME, VISION_CATALOGUE, type VisionService } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
 import { Avatar } from '../components.tsx';
 import { NumberCommit } from '../fields.tsx';
@@ -72,7 +73,7 @@ function Account({ entry, onProblem }: { entry: AccountState; onProblem: (proble
     <li className="account" aria-label={account.name}>
       <div className="setting">
         <div className="who">
-          <Avatar name={account.name} />
+          <Avatar name={account.name} picture={account.phone ? { accountId: account.id, kind: 'user', id: account.phone } : undefined} />
           <div className="setting-label">
             <strong>{account.name}</strong>
             <small>{entry.problem ?? connectionWord(entry)}</small>
@@ -158,7 +159,7 @@ function Amount({ unit, ...rest }: { unit?: string } & Parameters<typeof NumberC
 }
 
 /** The key for one service: paste and save it, or check, replace or remove the saved one. */
-function KeyRow({ service, saved }: { service: VisionService; saved: boolean }) {
+function KeyRow({ service, saved, failing }: { service: VisionService; saved: boolean; failing?: string }) {
   const [key, setKey] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -178,7 +179,7 @@ function KeyRow({ service, saved }: { service: VisionService; saved: boolean }) 
     <Setting
       label={`${name} API key`}
       htmlFor="api-key"
-      hint={<span role="status">{status ?? (saved ? 'Saved, encrypted on this computer.' : 'Not added yet.')}</span>}
+      hint={<span role="status">{status ?? (saved ? (failing ?? 'Saved, encrypted on this computer.') : 'Not added yet.')}</span>}
     >
       {pasting ? (
         <form
@@ -242,11 +243,170 @@ function KeyRow({ service, saved }: { service: VisionService; saved: boolean }) 
   );
 }
 
+/**
+ * The services that can look at photos, in the order they are tried. A row
+ * opens to that service's key and its three models.
+ */
+function Services({ state, save }: { state: AppState; save: (change: (next: SharedSettings) => void) => Promise<void> }) {
+  const { order, models } = state.settings.vision;
+  const { keys, failing } = state.vision;
+  const [openId, setOpenId] = useState<VisionService | null>(order[0] ?? null);
+  const keyed = order.filter((id) => keys[id]);
+
+  const place = (id: VisionService): string => {
+    if (!keys[id]) return 'No key yet';
+    const model = VISION_CATALOGUE[id].models.find((entry) => entry.id === models[id]);
+    const role = failing[id] ? 'not answering' : keyed[0] === id ? 'used first' : 'backup';
+    return `${model?.name ?? models[id]} · ${role}`;
+  };
+
+  return (
+    <>
+      {order.map((id, at) => {
+        const info = VISION_CATALOGUE[id];
+        const open = openId === id;
+        return (
+          <div className={['service', open && 'is-open'].filter(Boolean).join(' ')} key={id} aria-label={info.name} role="group">
+            <div className="interest-head">
+              <button type="button" className="interest-open" aria-expanded={open} onClick={() => setOpenId(open ? null : id)}>
+                <i className="chevron" aria-hidden="true">
+                  ▶
+                </i>
+                <b className="rank" aria-hidden="true">
+                  {at + 1}
+                </b>
+                <strong>{info.name}</strong>
+                <span>{place(id)}</span>
+              </button>
+              {at > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  aria-label={`Move ${info.name} up`}
+                  onClick={() =>
+                    void save((next) => {
+                      const moved = [...order];
+                      [moved[at - 1], moved[at]] = [moved[at]!, moved[at - 1]!];
+                      next.vision.order = moved;
+                    })
+                  }
+                >
+                  Move up
+                </button>
+              )}
+            </div>
+            {open && (
+              <div className="service-body">
+                <KeyRow service={id} saved={keys[id]} failing={failing[id]} />
+                <div className="setting-block">
+                  <div className="setting-label">
+                    <span id={`model-${id}`}>Model</span>
+                    <small>Sharper models cost more and take longer to answer.</small>
+                  </div>
+                  <div className="levels" role="radiogroup" aria-labelledby={`model-${id}`}>
+                    {info.models.map((model) => (
+                      <button
+                        key={model.id}
+                        type="button"
+                        role="radio"
+                        className="level model"
+                        aria-checked={models[id] === model.id}
+                        onClick={() => void save((next) => void (next.vision.models[id] = model.id))}
+                      >
+                        <strong>{TIER_NAME[model.tier]}</strong>
+                        <span>{model.name}</span>
+                        <small>
+                          about ${roughCostPerThousand(model)} per 1,000 photos
+                          {model.freeTier && <em>or free within {info.maker}'s limits</em>}
+                        </small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** The people a photo can be forwarded to: a name to press and the number it goes to. */
+function Friends({ state, save }: { state: AppState; save: (change: (next: SharedSettings) => void) => Promise<void> }) {
+  const { friends } = state.settings;
+  const [name, setName] = useState('');
+  const [number, setNumber] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const add = async () => {
+    const phone = cleanPhone(number);
+    if (!phone) return setProblem('Use the full number with its country code, like 91 98765 43210.');
+    if (friends.some((friend) => friend.phone === phone)) return setProblem('That number is already in the list.');
+    if (friends.some((friend) => friend.name.toLowerCase() === name.trim().toLowerCase())) return setProblem('Someone in the list already has that name.');
+    setProblem(null);
+    await save((next) => void next.friends.push({ id: `f${Date.now().toString(36)}`, name: name.trim(), phone }));
+    setName('');
+    setNumber('');
+  };
+
+  return (
+    <ul className="rows friends">
+      {friends.map((friend) => (
+        <li className="setting" key={friend.id}>
+          <div className="setting-label">
+            <span>{friend.name}</span>
+            <small className="num">+{friend.phone}</small>
+          </div>
+          <div className="setting-control">
+            <button
+              type="button"
+              className="btn btn-quiet"
+              aria-label={`Remove ${friend.name}`}
+              onClick={() => void save((next) => void (next.friends = next.friends.filter((kept) => kept.id !== friend.id)))}
+            >
+              Remove
+            </button>
+          </div>
+        </li>
+      ))}
+      {friends.length < 20 && (
+        <li className="setting-block">
+          <form
+            className="friend-add"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void add();
+            }}
+          >
+            <input type="text" aria-label="Friend’s name" placeholder="Name" maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />
+            <input
+              type="text"
+              inputMode="tel"
+              aria-label="Friend’s WhatsApp number"
+              placeholder="Number with country code"
+              autoComplete="off"
+              value={number}
+              onChange={(event) => setNumber(event.target.value)}
+            />
+            <button type="submit" className="btn" disabled={!name.trim() || !number.trim()}>
+              Add
+            </button>
+          </form>
+          {problem && (
+            <p className="problem" role="alert">
+              {problem}
+            </p>
+          )}
+        </li>
+      )}
+    </ul>
+  );
+}
+
 export function SettingsView({ state, onLink }: { state: AppState; onLink: () => void }) {
   const [problem, setProblem] = useState<string | null>(null);
   const { settings, vision } = state;
-  const service = settings.vision.service;
-  const chosen = VISION_CATALOGUE[service];
 
   const save = async (change: (next: SharedSettings) => void) => {
     const next = structuredClone(settings);
@@ -284,42 +444,9 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
 
         <div className="section">
           <h2>Recognising photos</h2>
+          <p>Photos from the groups you watch go to the first service here that has a key. If it does not answer, the next one is asked.</p>
           <div className="rows">
-            <Setting label="Service" hint={`Photos from groups you watch are sent to ${chosen.maker}.`}>
-              <div className="segmented" role="radiogroup" aria-label="Service">
-                {VISION_SERVICES.map((id) => (
-                  <button key={id} type="button" role="radio" aria-checked={service === id} onClick={() => void save((next) => void (next.vision.service = id))}>
-                    {VISION_CATALOGUE[id].name}
-                  </button>
-                ))}
-              </div>
-            </Setting>
-            <KeyRow key={service} service={service} saved={vision.keys[service]} />
-            <div className="setting-block">
-              <div className="setting-label">
-                <span id="model-label">Model</span>
-                <small>Sharper models cost more and take longer to answer.</small>
-              </div>
-              <div className="levels" role="radiogroup" aria-labelledby="model-label">
-                {chosen.models.map((model) => (
-                  <button
-                    key={model.id}
-                    type="button"
-                    role="radio"
-                    className="level model"
-                    aria-checked={settings.vision.models[service] === model.id}
-                    onClick={() => void save((next) => void (next.vision.models[service] = model.id))}
-                  >
-                    <strong>{TIER_NAME[model.tier]}</strong>
-                    <span>{model.name}</span>
-                    <small>
-                      about ${roughCostPerThousand(model)} per 1,000 photos
-                      {model.freeTier && <em>or free within {chosen.maker}'s limits</em>}
-                    </small>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <Services state={state} save={save} />
             <Setting
               label="Photo checks a day, at most"
               htmlFor="checks"
@@ -333,6 +460,15 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
               <Amount id="checks" value={settings.vision.maxChecksPerDay} min={1} max={20000} onCommit={(value) => void save((next) => void (next.vision.maxChecksPerDay = value))} />
             </Setting>
           </div>
+        </div>
+
+        <div className="section">
+          <h2>People to forward to</h2>
+          <p>
+            Your WhatsApp contacts are already there to search when you forward a photo. Add someone here if they are not in your contacts, or to give
+            them a name you will find faster.
+          </p>
+          <Friends state={state} save={save} />
         </div>
 
         <div className="section">

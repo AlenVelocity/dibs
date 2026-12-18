@@ -9,11 +9,14 @@ export interface ServiceChoice {
   service: VisionService;
   model: string;
   apiKey: string;
+  /** False gives up after one try, for when another service is waiting to be asked instead. */
+  retry?: boolean;
 }
 
 /** Puts the Claude SDK's errors in the same terms as the other services'. */
 function fromAnthropic(error: unknown): unknown {
   if (error instanceof Anthropic.AuthenticationError) return new VisionServiceError('key', error.status);
+  if (error instanceof Anthropic.APIError && /credit balance/i.test(error.message)) return new VisionServiceError('credit', error.status ?? null);
   if (error instanceof Anthropic.PermissionDeniedError || error instanceof Anthropic.NotFoundError) {
     return new VisionServiceError('model', error.status);
   }
@@ -24,11 +27,11 @@ function fromAnthropic(error: unknown): unknown {
 }
 
 /** The provider for one service, model and key. A failure to use the service is always a VisionServiceError. */
-export function createVisionProvider({ service, model, apiKey }: ServiceChoice): VisionProvider {
-  if (service === 'openai') return new OpenAIVisionProvider({ apiKey, model });
-  if (service === 'google') return new GeminiVisionProvider({ apiKey, model });
+export function createVisionProvider({ service, model, apiKey, retry }: ServiceChoice): VisionProvider {
+  if (service === 'openai') return new OpenAIVisionProvider({ apiKey, model, retry });
+  if (service === 'google') return new GeminiVisionProvider({ apiKey, model, retry });
   // A photo is checked in a race against other buyers, so a slow answer is not worth waiting for.
-  const claude = new AnthropicVisionProvider({ client: new Anthropic({ apiKey, timeout: 30_000, maxRetries: 1 }), model });
+  const claude = new AnthropicVisionProvider({ client: new Anthropic({ apiKey, timeout: 30_000, maxRetries: retry === false ? 0 : 1 }), model });
   return {
     id: claude.id,
     classify: (request) =>

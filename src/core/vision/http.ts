@@ -9,9 +9,13 @@ export interface HttpCall {
   /** Sent as JSON with POST. Left out, the call is a GET. */
   body?: unknown;
   timeoutMs: number;
+  /** False gives up after one try, for when another service is waiting to be asked instead. */
+  retry?: boolean;
 }
 
-const kindFor = (status: number, message: string): ServiceFailure => {
+const kindFor = (status: number, message: string, code: string): ServiceFailure => {
+  // The key is fine but the account behind it has nothing left to spend.
+  if (status === 402 || code === 'insufficient_quota') return 'credit';
   if (status === 401 || status === 403) return 'key';
   // Some services answer a bad key with a plain 400.
   if (status === 400 && /api.?key/i.test(message)) return 'key';
@@ -20,9 +24,12 @@ const kindFor = (status: number, message: string): ServiceFailure => {
   return 'other';
 };
 
-const errorMessage = (body: unknown): string => {
-  const error = (body as { error?: { message?: unknown } } | null)?.error;
-  return typeof error?.message === 'string' ? error.message.slice(0, 200) : '';
+const errorOf = (body: unknown): { message: string; code: string } => {
+  const error = (body as { error?: { message?: unknown; code?: unknown } } | null)?.error;
+  return {
+    message: typeof error?.message === 'string' ? error.message.slice(0, 200) : '',
+    code: typeof error?.code === 'string' ? error.code : '',
+  };
 };
 
 async function once(call: HttpCall): Promise<unknown> {
@@ -40,8 +47,8 @@ async function once(call: HttpCall): Promise<unknown> {
   }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const message = errorMessage(body);
-    throw new VisionServiceError(kindFor(response.status, message), response.status, message);
+    const { message, code } = errorOf(body);
+    throw new VisionServiceError(kindFor(response.status, message, code), response.status, message);
   }
   return body;
 }
@@ -56,7 +63,7 @@ export async function callJson(call: HttpCall): Promise<unknown> {
     return await once(call);
   } catch (error) {
     const again = error instanceof VisionServiceError && (error.kind === 'unreachable' || (error.status ?? 0) >= 500);
-    if (!again) throw error;
+    if (!again || call.retry === false) throw error;
     return once(call);
   }
 }

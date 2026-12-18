@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { chosenModel, defaultSharedSettings, SharedSettingsSchema } from '../../src/core/settings.ts';
+import { chosenModel, completeOrder, defaultSharedSettings, SharedSettingsSchema } from '../../src/core/settings.ts';
+import { AllFailedError, ChainVisionProvider, NoServiceError, type ChainLink } from '../../src/core/vision/chain.ts';
 import { checkFailureText, keyCheckText } from '../../src/core/vision/failure.ts';
 import { checkGeminiKey, GeminiVisionProvider } from '../../src/core/vision/gemini.ts';
 import type { Fetch } from '../../src/core/vision/http.ts';
-import { defaultModel, estimateCostUsd, findModel, roughCostPerThousand, VISION_CATALOGUE, VISION_SERVICES } from '../../src/core/vision/models.ts';
+import { defaultModel, estimateCostUsd, findModel, roughCostPerThousand, VISION_CATALOGUE, VISION_SERVICES, type VisionService } from '../../src/core/vision/models.ts';
 import { checkOpenAIKey, OpenAIVisionProvider } from '../../src/core/vision/openai.ts';
-import { NoVerdictError, UnsupportedImageError, VERDICT_JSON_SCHEMA, VisionServiceError, VisionVerdictSchema } from '../../src/core/vision/provider.ts';
+import {
+  NoVerdictError,
+  UnsupportedImageError,
+  VERDICT_JSON_SCHEMA,
+  VisionServiceError,
+  VisionVerdictSchema,
+  type VisionVerdict,
+} from '../../src/core/vision/provider.ts';
 import { jrpgProfile } from './helpers.ts';
 
 type Answer = { status?: number; body?: unknown } | Error;
@@ -304,32 +312,179 @@ describe('what to tell the person when a service cannot be used', () => {
 describe('settings for recognising photos', () => {
   const parse = (vision: unknown) => SharedSettingsSchema.parse({ version: 1, vision }).vision;
 
-  it('starts on Claude with the fast model of every service', () => {
+  it('starts with Claude first and the fast model of every service', () => {
     const { vision } = defaultSharedSettings();
-    expect(vision.service).toBe('anthropic');
+    expect(vision.order).toEqual(['anthropic', 'openai', 'google']);
     expect(vision.models).toEqual({ anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', google: 'gemini-3.5-flash-lite' });
     expect(chosenModel(vision)).toBe('claude-haiku-5-5');
   });
 
   it('carries over a model chosen before there were other services', () => {
     const vision = parse({ model: 'claude-sonnet-5-5', maxChecksPerDay: 800 });
-    expect(vision.service).toBe('anthropic');
+    expect(vision.order[0]).toBe('anthropic');
     expect(vision.models.anthropic).toBe('claude-sonnet-5-5');
     expect(vision.maxChecksPerDay).toBe(800);
     expect(vision).not.toHaveProperty('model');
   });
 
-  it('remembers a model for each service and uses the one for the chosen service', () => {
+  it('puts a service chosen before there was an order first in it', () => {
     const vision = parse({ service: 'google', models: { anthropic: 'claude-opus-5-5', openai: 'gpt-6.1-terra', google: 'gemini-4-hydrogen' } });
+    expect(vision.order).toEqual(['google', 'anthropic', 'openai']);
     expect(chosenModel(vision)).toBe('gemini-4-hydrogen');
-    expect(chosenModel({ ...vision, service: 'openai' })).toBe('gpt-6.1-terra');
+    expect(vision).not.toHaveProperty('service');
   });
 
-  it('falls back instead of failing when a saved service or model is no longer offered', () => {
-    const vision = parse({ service: 'somebody-else', models: { anthropic: 'claude-3-haiku', openai: 'gpt-6-luna' }, maxChecksPerDay: 300 });
-    expect(vision.service).toBe('anthropic');
+  it('always holds every service exactly once, whatever was saved', () => {
+    expect(completeOrder(['openai'])).toEqual(['openai', 'anthropic', 'google']);
+    expect(completeOrder(['google', 'google', 'somebody-else', 'anthropic'])).toEqual(['google', 'anthropic', 'openai']);
+    expect(parse({ order: 'openai' }).order).toEqual(['anthropic', 'openai', 'google']);
+    expect(parse({ order: ['google', 'openai', 'anthropic'] }).order).toEqual(['google', 'openai', 'anthropic']);
+  });
+
+  it('falls back instead of failing when a saved model is no longer offered', () => {
+    const vision = parse({ order: ['openai'], models: { anthropic: 'claude-3-haiku', openai: 'gpt-6-luna' }, maxChecksPerDay: 300 });
     expect(vision.models).toEqual({ anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna', google: 'gemini-3.5-flash-lite' });
     expect(vision.maxChecksPerDay).toBe(300);
     expect(parse({ model: 'claude-2' }).models.anthropic).toBe('claude-haiku-5-5');
+  });
+});
+
+describe('trying the services in order', () => {
+  const request = { image: jpeg, profile: jrpgProfile() };
+  const answer = { verdict: verdict as VisionVerdict, usage: null };
+
+  /** A service that gives each of the listed outcomes in turn, then keeps giving the last. */
+  function service(id: VisionService, ...outcomes: (Error | 'ok')[]) {
+    let asked = 0;
+    const link: ChainLink = {
+      service: id,
+      model: defaultModel(id),
+      open: async () => ({
+        id,
+        classify: async () => {
+          const outcome = outcomes[Math.min(asked, outcomes.length - 1)]!;
+          asked += 1;
+          if (outcome !== 'ok') throw outcome;
+          return answer;
+        },
+      }),
+    };
+    return { link, asked: () => asked };
+  }
+
+  function chain(...services: { link: ChainLink }[]) {
+    const clock = { now: 0 };
+    const results: [VisionService, string | null][] = [];
+    const provider = new ChainVisionProvider({
+      links: () => services.map((entry) => entry.link),
+      now: () => clock.now,
+      restMs: 60_000,
+      onResult: (link, error) => results.push([link.service, error?.kind ?? null]),
+    });
+    return { provider, clock, results };
+  }
+
+  it('asks only the first service while it answers', async () => {
+    const claude = service('anthropic', 'ok');
+    const openai = service('openai', 'ok');
+    const { provider, results } = chain(claude, openai);
+    await expect(provider.classify(request)).resolves.toBe(answer);
+    expect([claude.asked(), openai.asked()]).toEqual([1, 0]);
+    expect(results).toEqual([['anthropic', null]]);
+    expect(provider.id).toBe('anthropic:claude-haiku-5-5>openai:gpt-6-luna');
+  });
+
+  it('asks the next one when the first is out of credit, cannot be reached or refuses the key', async () => {
+    for (const kind of ['credit', 'unreachable', 'key', 'busy', 'model', 'other'] as const) {
+      const claude = service('anthropic', new VisionServiceError(kind));
+      const openai = service('openai', 'ok');
+      const { provider, results } = chain(claude, openai);
+      await expect(provider.classify(request)).resolves.toBe(answer);
+      expect(results).toEqual([
+        ['anthropic', kind],
+        ['openai', null],
+      ]);
+    }
+  });
+
+  it('passes over a service that failed, so later photos do not wait for it, then gives it another go', async () => {
+    const claude = service('anthropic', new VisionServiceError('unreachable'), 'ok');
+    const openai = service('openai', 'ok');
+    const { provider, clock } = chain(claude, openai);
+
+    await provider.classify(request);
+    await provider.classify(request);
+    await provider.classify(request);
+    expect([claude.asked(), openai.asked()]).toEqual([1, 3]);
+
+    clock.now = 61_000;
+    await provider.classify(request);
+    expect([claude.asked(), openai.asked()]).toEqual([2, 3]);
+  });
+
+  it('still tries a passed-over service when the others fail too', async () => {
+    const claude = service('anthropic', new VisionServiceError('unreachable'), 'ok');
+    const openai = service('openai', 'ok', new VisionServiceError('busy'));
+    const { provider } = chain(claude, openai);
+    await provider.classify(request);
+    await expect(provider.classify(request)).resolves.toBe(answer);
+    expect([claude.asked(), openai.asked()]).toEqual([2, 2]);
+  });
+
+  it('asks the next one about a photo the first would not answer, without passing the first over', async () => {
+    const claude = service('anthropic', new NoVerdictError('declined'), 'ok');
+    const openai = service('openai', 'ok');
+    const { provider, results } = chain(claude, openai);
+    await expect(provider.classify(request)).resolves.toBe(answer);
+    await provider.classify(request);
+    expect([claude.asked(), openai.asked()]).toEqual([2, 1]);
+    expect(results).toEqual([
+      ['openai', null],
+      ['anthropic', null],
+    ]);
+  });
+
+  it('reports what went wrong with the first choice when none of them answers', async () => {
+    const first = new VisionServiceError('credit', 400);
+    const { provider } = chain(service('anthropic', first), service('openai', new VisionServiceError('key', 401)));
+    const error = await provider.classify(request).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AllFailedError);
+    expect((error as AllFailedError).first.error).toBe(first);
+    expect((error as AllFailedError).first.link.service).toBe('anthropic');
+    expect((error as AllFailedError).tried).toBe(2);
+  });
+
+  it('says so when no service has a key', async () => {
+    const { provider } = chain();
+    await expect(provider.classify(request)).rejects.toBeInstanceOf(NoServiceError);
+    expect(provider.id).toBe('none');
+  });
+
+  it('forgets who was passed over when a key or model changes', async () => {
+    const claude = service('anthropic', new VisionServiceError('key'), 'ok');
+    const openai = service('openai', 'ok');
+    const { provider } = chain(claude, openai);
+    await provider.classify(request);
+    provider.reset();
+    await provider.classify(request);
+    expect([claude.asked(), openai.asked()]).toEqual([2, 1]);
+  });
+});
+
+describe('a service with a backup waiting', () => {
+  it('is asked once and not a second time', async () => {
+    const { fetch, calls } = fakeFetch(new TypeError('fetch failed'));
+    const provider = new OpenAIVisionProvider({ apiKey: 'sk-test', model: 'gpt-6-luna', fetch, retry: false });
+    expect((await failure(provider.classify({ image: jpeg, profile: jrpgProfile() }))).kind).toBe('unreachable');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('is told apart from a bad key when the account has run out of credit', async () => {
+    const { fetch } = fakeFetch({ status: 429, body: { error: { message: 'You exceeded your current quota.', code: 'insufficient_quota' } } });
+    const provider = new OpenAIVisionProvider({ apiKey: 'sk-test', model: 'gpt-6-luna', fetch });
+    const error = await failure(provider.classify({ image: jpeg, profile: jrpgProfile() }));
+    expect(error.kind).toBe('credit');
+    expect(checkFailureText(error, 'openai', 'gpt-6-luna')).toBe('the OpenAI account is out of credit.');
+    expect(keyCheckText(error, 'openai', 'gpt-6-luna')).toBe('This OpenAI account is out of credit.');
   });
 });

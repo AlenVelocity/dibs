@@ -1,6 +1,6 @@
 # Dibs
 
-A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figures and merchandise you collect (figures, keychains, acrylic stands, minifigures) and asks before it claims one. You list the series and characters you want. When a posted photo matches, a small card appears with the reply already written ("Sold", or "Sold 1 2" for numbered figures). You can change the text, then send it as a reply to that exact item, or skip and send nothing. Dibs never claims on its own.
+A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figures and merchandise you collect (figures, keychains, acrylic stands, minifigures) and asks before it claims one. You list the series and characters you want. When a posted photo matches, a small card appears with the reply already written ("Sold", or "Sold 1 2" for numbered figures). You can change the text, then send it as a reply to that exact item, forward the photo to a friend, or skip and send nothing. Dibs never claims or forwards on its own.
 
 ## How it works
 
@@ -21,6 +21,8 @@ For each figure it works out whether it is on your list. The suggested reply nam
 
 **Replying later.** Skipped a photo, or Dibs never asked about it? Select it in the feed and press "Reply to this photo". The same reply box opens, and nothing is sent until you press Send. It works while the item is still open, listening is on, and you have not already replied to it.
 
+**Forwarding.** The card has a third choice beside Send and Skip: Forward. It opens a search over your WhatsApp contacts, with the people you forwarded to lately on top. Type a few letters of a name, tick up to five people, and press the forward button. Each of them gets that photo, caption included, in a private chat, the same as forwarding it from WhatsApp, and the question closes without a reply to the group. Any photo in the feed can be passed on the same way, including ones Dibs never asked about. Someone who is not in your contacts can be added under Settings with a name and a full number. A photo can be forwarded while Dibs still holds the original message, which means the photos that arrived since the app was last opened.
+
 ## Where it stands
 
 Built and tested on made-up data:
@@ -29,16 +31,19 @@ Built and tested on made-up data:
 - Your list: series, specific characters, look-alikes to ignore, how sure Dibs must be before it interrupts you. Import and export as a file to share with friends.
 - Several linked accounts at once, each listening or not.
 - Per-group settings: which groups to watch, the claim word for each, the words other buyers use.
-- An activity log of every prompt, answer and send, per account.
+- An activity log of every prompt, answer, send and forward, per account.
 - Light, dark or automatic appearance, under Settings.
-- A choice of who recognises the photos: Claude, OpenAI or Gemini, each with its own API key and a fast, a balanced and a sharpest model.
+- A choice of who recognises the photos: Claude, OpenAI or Gemini, each with its own API key and a fast, a balanced and a sharpest model. They are tried in the order you set, so a second service takes over when the first runs out of credit or does not answer.
 - A test runner that measures a vision model on photos you have sorted.
 
 Built, and so far only partly tried for real:
 
 - **Linking a WhatsApp account.** "Link with a QR code" shows a code from WhatsApp, and scanning it with the phone (Linked devices, Link a device) adds the account as a tab. It has been done once with a real account: the account linked, its groups were listed, and a photo posted in a watched group came up as a prompt. The automated tests use a stand-in connection (`tests/core/baileys-transport.test.ts`).
 - **Reading groups.** A linked account reads only the groups you switch on under Groups, and every group starts switched off. Photos posted in those groups from then on go to the service chosen in Settings, with your key. Earlier messages, other chats and groups that are off are never downloaded or sent anywhere.
-- **Posting is switched off.** A linked WhatsApp account can only read. Live mode cannot be chosen for it and the connection refuses to send. Starting the app with `DIBS_WHATSAPP_SEND=1` turns posting on, and that is left for when the reading side has been watched working in a real group.
+- **Posting.** A linked WhatsApp account starts in practice, where nothing is posted. Under Settings, each account has a Practice / Live choice; in Live, pressing Send on a prompt posts your reply to that item in the group. The automated tests post through a stand-in connection. A reply has not yet been posted to a real group from Dibs, so make the first one where a stray "Sold" does no harm.
+- **Forwarding.** Tested through the stand-in connection only. In practice nothing is forwarded; in Live, pressing the forward button sends the photo to the people ticked. No photo has been forwarded to a real number from Dibs yet, so try the first one on a friend who will tell you what arrived.
+- **Profile pictures.** Groups, your own account and the people you can forward to show their WhatsApp profile picture. A picture is asked for the first time its badge is on screen, one at a time, and kept in that account's folder for a week before it is checked again. It comes from WhatsApp's own servers and goes nowhere else. Someone with no picture, or who hides it from you, keeps their initials. Looking at a picture sends nothing to the group or the person.
+- **Contacts.** When a WhatsApp account connects, Dibs asks WhatsApp for the contacts saved on the phone: names and numbers, nothing else. They are kept in that account's folder on this computer, used only for the search when you forward, and never sent to the service that recognises photos or anywhere else. This is built from how the WhatsApp connection library reports contacts and tested with a stand-in.
 
 Dibs connects with [Baileys](https://github.com/WhiskeySockets/Baileys), the way WhatsApp Web does. It is not an official WhatsApp client, and WhatsApp can restrict accounts that use unofficial ones. Dibs does not show the account as online, does not mark messages as read and does not ask for message history.
 
@@ -97,7 +102,7 @@ Options: `--profile interests.json` (a list exported from the app; the starter p
 
 ## Who recognises the photos
 
-Settings, "Recognising photos". Pick a service, paste its API key, pick a model.
+Settings, "Recognising photos". The three services are a list. Open one to paste its API key and pick its model, and use "Move up" to set the order.
 
 | Service | Fast | Balanced | Sharpest |
 | --- | --- | --- | --- |
@@ -105,7 +110,9 @@ Settings, "Recognising photos". Pick a service, paste its API key, pick a model.
 | OpenAI | GPT-6 Luna | GPT-6.1 Terra | GPT-6.2 Sol |
 | Gemini | Gemini 3.5 Flash-Lite | Gemini 4 Hydrogen | Gemini 4 Carbon |
 
-Each service keeps its own key and its own choice of model, so switching back and forth loses nothing. Only the chosen service is sent photos. The price on each model card is a rough figure for a thousand busy photos at the list price in December 2026 (`src/core/vision/models.ts`); the two cheaper Gemini models can also be used free within Google's limits.
+Each service keeps its own key and its own choice of model. A photo goes to the first service in the list that has a key. If that one cannot be used (the key is refused, the account is out of credit, it is limiting requests, it does not answer within 30 seconds) or will not give a verdict on that photo, the same photo goes to the next one with a key. A service with no key is skipped, so with one key nothing changes.
+
+A service that could not be used is passed over for two minutes, so the photos that follow go straight to the backup and do not each wait for it. While that lasts, the feed and its row in Settings say what went wrong. Every service you give a key to may be sent photos. The price on each model card is a rough figure for a thousand busy photos at the list price in December 2026 (`src/core/vision/models.ts`); the two cheaper Gemini models can also be used free within Google's limits.
 
 Claude has been measured on real sale photos: Haiku 5.5 came to about $1.13 per 1,000 photos and around six seconds a photo. OpenAI and Gemini are written from their published API references and tested against stand-in answers (`tests/core/vision-services.test.ts`). They have not yet been run against the real services, so press Check after saving a key, and run the test above with `--service` before relying on one in a sale.
 
@@ -113,13 +120,14 @@ A key is encrypted with the system keychain and stored in the app's data folder:
 
 ## How claiming is kept safe
 
-- Reading and sending are separate halves of the WhatsApp connection. The part that watches groups cannot send.
-- For a real WhatsApp account the sending half is off unless the app is started with `DIBS_WHATSAPP_SEND=1`.
+- Reading and sending are separate halves of the WhatsApp connection. The part that watches groups cannot send. Two pieces hold the sending half: the one that posts a claim and the one that forwards a photo.
+- A real WhatsApp account can post only while it is set to Live in Settings. In practice the connection itself refuses to send. Starting the app with `DIBS_WHATSAPP_SEND=0` removes the Live choice for every real account.
 - A send needs a one-use approval that only pressing Send (or Enter in the reply box) can create. It carries the exact text you saw, is tied to one item on one account, and expires with the prompt.
 - Switching an account's listening off closes whatever it was asking, so a stale card cannot be answered.
 - Before sending, Dibs checks again that the item is still there and unclaimed, and that the daily limit has not been reached.
 - Every account starts in practice mode, where saying yes is recorded and nothing is sent.
-- A test fails if any other file starts calling the send or approve functions (`tests/core/send-path.test.ts`).
+- A forward happens only when you tick people and press the forward button. A window can only name people from the account's contacts or the list in Settings, so a photo cannot go to a number from nowhere. It goes to at most five people at a time, to each person once per photo, and at most 40 times a day. If WhatsApp gives no clear answer about a forward, Dibs does not send it again; check the chat.
+- A test fails if any other file starts calling the send, forward or approve functions (`tests/core/send-path.test.ts`).
 
 ## Layout
 
@@ -134,7 +142,7 @@ tests/core/     Vitest
 tests/e2e/      Playwright driving the built app
 ```
 
-Settings for development: `DIBS_USER_DATA` (data folder), `DIBS_PRACTICE_SPEED` (speed up practice lots), `DIBS_QUIET=1` (no sound), `DIBS_ALLOW_LIVE_PRACTICE=1` (lets live mode post to the mock group, for tests), `DIBS_WHATSAPP_SEND=1` (lets a linked WhatsApp account post), `DIBS_DEBUG=1` (prints connection warnings).
+Settings for development: `DIBS_USER_DATA` (data folder), `DIBS_PRACTICE_SPEED` (speed up practice lots), `DIBS_QUIET=1` (no sound), `DIBS_ALLOW_LIVE_PRACTICE=1` (lets live mode post to the mock group, for tests), `DIBS_WHATSAPP_SEND=0` (no linked WhatsApp account can post), `DIBS_DEBUG=1` (prints connection warnings).
 
 ## Where things are kept
 
@@ -142,10 +150,12 @@ In the app's data folder (`DIBS_USER_DATA` if set):
 
 ```
 interests.json        what you collect
-settings.json         prompts, limits, the chosen service and a model for each
+settings.json         prompts, limits, the order of the services and a model for each, people added by hand to forward to
 vision-key*.bin       the API keys, encrypted, one file per service
 accounts.json         which accounts are linked and whether each is listening
-accounts/<id>/        one folder per account: settings.json (groups, practice or live), activity.jsonl
+accounts/<id>/        one folder per account: settings.json (groups, practice or live), activity.jsonl,
+                      people.json (the account's contacts, and who you forwarded to lately)
+accounts/<id>/pictures/  profile pictures of the account's groups and people, as fetched
 accounts/<id>/auth/   a WhatsApp account's session, so it stays linked between launches
 ```
 

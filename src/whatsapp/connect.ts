@@ -7,6 +7,8 @@ import makeWASocket, {
 } from 'baileys';
 import type { WaSocket } from './baileys-transport.ts';
 
+const CONTACTS_LIST = 'critical_unblock_low';
+
 type ILogger = NonNullable<NonNullable<Parameters<typeof makeWASocket>[0]>['logger']>;
 
 /**
@@ -55,6 +57,19 @@ async function createSocket(authDir: string): Promise<{ socket: WASocket; saveCr
   return { socket, saveCreds };
 }
 
+/**
+ * Downloads a profile picture from the address WhatsApp gave for it. Only
+ * WhatsApp's own picture servers are asked, and nothing about this app or its
+ * user goes with the request.
+ */
+async function downloadPicture(url: string): Promise<Uint8Array | null> {
+  const target = new URL(url);
+  if (target.protocol !== 'https:' || !/(^|\.)whatsapp\.net$/.test(target.hostname)) return null;
+  const response = await fetch(target, { signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) return null;
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 /** A session's socket, narrowed to what the transport uses. */
 export async function openSocket(authDir: string): Promise<WaSocket> {
   const { socket } = await createSocket(authDir);
@@ -67,6 +82,31 @@ export async function openSocket(authDir: string): Promise<WaSocket> {
     listGroups: async () => Object.values(await socket.groupFetchAllParticipating()).map((group) => ({ id: group.id, name: group.subject })),
     download: (message) => downloadMediaMessage(message, 'buffer', {}, { logger: log, reuploadRequest: socket.updateMediaMessage }),
     sendQuoted: async (groupId, text, quoted) => (await socket.sendMessage(groupId, { text }, { quoted }))?.key.id ?? null,
+    findUser: async (phone) => (await socket.onWhatsApp(phone))?.find((found) => found.exists)?.jid ?? null,
+    forwardTo: async (address, message) => (await socket.sendMessage(address, { forward: message }))?.key.id ?? null,
+    picture: async (address) => {
+      // DIBS_DEBUG=1 says how each request went. Never whose picture it was.
+      const started = Date.now();
+      const note = (how: string) => {
+        if (process.env['DIBS_DEBUG'] === '1') console.error(`[whatsapp picture] ${address.endsWith('@g.us') ? 'group' : 'person'} ${how} ${Date.now() - started}ms`);
+      };
+      try {
+        const url = await socket.profilePictureUrl(address, 'preview', 10_000);
+        const bytes = url ? await downloadPicture(url) : null;
+        note(bytes ? `ok ${bytes.length} bytes` : url ? 'could not be downloaded' : 'answered without one');
+        return bytes;
+      } catch (error) {
+        const { data, output, message } = error as { data?: unknown; output?: { statusCode?: number }; message?: string };
+        note(`refused: code ${String(data)} status ${String(output?.statusCode)} ${message ?? ''}`);
+        throw error;
+      }
+    },
+    syncContacts: async (all) => {
+      // Saved contacts live in one of the lists WhatsApp keeps in step between a phone and its linked
+      // devices. Forgetting how far this device had read makes WhatsApp send that list whole.
+      if (all) await socket.authState.keys.set({ 'app-state-sync-version': { [CONTACTS_LIST]: null } });
+      await socket.resyncAppState([CONTACTS_LIST], false);
+    },
   };
 }
 

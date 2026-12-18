@@ -49,6 +49,23 @@ const shot = async (page: Page, name: string) => {
 const nav = (main: Page, name: string) => main.getByRole('button', { name, exact: true }).click();
 const heading = (card: Page) => card.getByRole('heading', { level: 1 });
 const reply = (card: Page) => card.getByLabel('Your reply');
+
+/** How the card sits in its window: no band beside the photo, and nothing cut off. */
+const cardFit = (card: Page) =>
+  card.evaluate(() => {
+    const box = document.querySelector('.card')!.getBoundingClientRect();
+    const photo = document.querySelector('.card-photo')!.getBoundingClientRect();
+    const img = document.querySelector<HTMLImageElement>('.card-photo img')!;
+    return {
+      // The window is the card, to the pixel.
+      spareWidth: innerWidth - Math.ceil(box.width),
+      spareHeight: innerHeight - Math.ceil(box.height),
+      // The photo's box has the photo's own shape.
+      shapeOff: Math.abs(photo.height / photo.width - img.naturalHeight / img.naturalWidth),
+      width: Math.round(box.width),
+      height: Math.round(box.height),
+    };
+  });
 const tab = (main: Page, account: string) => main.locator('.tab', { hasText: account });
 const listening = (main: Page) => main.locator('.accounts').getByRole('switch', { name: 'Listening' });
 
@@ -121,8 +138,14 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(heading(card)).toHaveText('Cloud Strife');
     await expect(reply(card)).toHaveValue('Sold');
     await expect(card.locator('.card-photo .sticker')).toHaveText('650');
-    await expect(card.getByText('practice, nothing is sent')).toBeVisible();
+    // Few words: who it is, what it is from and where, and that this is practice.
+    await expect(card.locator('.card-meta')).toHaveText('Final Fantasy VII · Brick Bazaar (demo)');
+    await expect(card.locator('.card-photo .flag')).toContainText('Practice');
+    await expect(card.locator('.card-body')).not.toContainText('nothing is sent');
     await expect(card.locator('.card-account')).toHaveCount(0);
+    // The window takes the shape of the card, and the card the shape of its photo.
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0, width: 360 });
+    expect((await cardFit(card)).shapeOff).toBeLessThan(0.01);
     await expect(card.locator('.card-photo img')).toHaveJSProperty('complete', true);
     expect(await card.locator('.card-photo img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     await shot(card, '04-prompt');
@@ -136,11 +159,13 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
     await skipTo(card, 'Cloud Strife and Tifa Lockhart');
     await expect(card.locator('.card-photo .sticker')).toHaveText('550/220/650');
-    await expect(card.getByText('3 figures, priced separately. 2 are on your list.')).toBeVisible();
-    await expect(card.locator('.figures li')).toHaveCount(3);
+    // Only the figures on the list are named; the photo shows the rest.
+    await expect(card.locator('.card-meta')).toHaveText('2 of 3 wanted · Brick Bazaar (demo)');
+    await expect(card.locator('.figures li')).toHaveCount(2);
     await expect(card.locator('.figures li').nth(1)).toContainText('Tifa Lockhart');
     await expect(card.locator('.figures li').nth(1)).toContainText('Taken');
-    await expect(card.locator('.figures li').nth(2)).toContainText('Naruto');
+    await expect(card.locator('.card-body')).not.toContainText('Naruto');
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
     await expect(reply(card)).toHaveValue('Sold 1');
     await shot(card, '05-prompt-numbered');
 
@@ -150,7 +175,7 @@ test('practice: get ready without an account, link one, edit the reply, and send
 
     // A set: one price for everything, so the reply has no numbers.
     await expect(heading(card)).toHaveText('Link and Princess Zelda');
-    await expect(card.getByText('Sold together as a set of 5 for 2000. 2 are on your list.')).toBeVisible();
+    await expect(card.locator('.card-meta')).toHaveText('Set of 5 · Minifig Market (demo)');
     await expect(reply(card)).toHaveValue('Sold');
     await shot(card, '06-prompt-set');
     await card.getByRole('button', { name: 'Skip' }).click();
@@ -208,50 +233,79 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(main.getByRole('radio', { name: /Live/ })).toBeDisabled();
     await shot(main, '10-settings');
 
-    // Each service keeps its own key and its own model. Choosing one shows only what belongs to it.
-    const service = (name: string) => main.getByRole('radiogroup', { name: 'Service' }).getByRole('radio', { name });
-    const models = main.getByRole('radiogroup', { name: 'Model' });
-    await expect(service('Claude')).toBeChecked();
-    await expect(models.getByRole('radio')).toHaveCount(3);
-    await expect(models.getByRole('radio', { name: /Fast.*Haiku 5\.5.*about \$1 per 1,000 photos/ })).toBeChecked();
-    await service('Gemini').click();
-    await expect(service('Gemini')).toBeChecked();
-    await expect(main.getByText('Photos from groups you watch are sent to Google.')).toBeVisible();
-    await expect(main.getByLabel('Gemini API key')).toBeVisible();
-    await models.getByRole('radio', { name: /Balanced/ }).click();
-    await expect(models.getByRole('radio', { name: /Balanced.*Gemini 4 Hydrogen/ })).toBeChecked();
-    await expect.poll(() => json(userData, 'settings.json')?.vision).toMatchObject({
-      service: 'google',
-      models: { anthropic: 'claude-haiku-5-5', google: 'gemini-4-hydrogen' },
-    });
+    // The services are a list in the order they are tried. A row opens to that service's key and models.
+    const row = (name: string) => main.getByRole('group', { name, exact: true });
+    const models = (name: string) => row(name).getByRole('radiogroup', { name: 'Model' });
+    await expect(main.locator('.service .interest-open strong')).toHaveText(['Claude', 'OpenAI', 'Gemini']);
+    await expect(row('Claude')).toContainText('No key yet');
+    await expect(models('Claude').getByRole('radio')).toHaveCount(3);
+    await expect(models('Claude').getByRole('radio', { name: /Fast.*Haiku 5\.5.*about \$1 per 1,000 photos/ })).toBeChecked();
 
-    // A key is saved for the chosen service only, and never in the settings file.
-    const keyRow = main.locator('.setting', { hasText: 'Gemini API key' });
+    // Moving a service up changes who is asked first. The first one has nowhere to go.
+    await expect(main.getByRole('button', { name: 'Move Claude up' })).toHaveCount(0);
+    await main.getByRole('button', { name: 'Move Gemini up' }).click();
+    await expect(main.locator('.service .interest-open strong')).toHaveText(['Claude', 'Gemini', 'OpenAI']);
+    await main.getByRole('button', { name: 'Move Gemini up' }).click();
+    await expect(main.locator('.service .interest-open strong')).toHaveText(['Gemini', 'Claude', 'OpenAI']);
+    await expect.poll(() => json(userData, 'settings.json')?.vision.order).toEqual(['google', 'anthropic', 'openai']);
+
+    // One row is open at a time, and each service keeps its own model.
+    await row('Gemini').locator('.interest-open').click();
+    await expect(models('Claude')).toHaveCount(0);
+    await models('Gemini').getByRole('radio', { name: /Balanced/ }).click();
+    await expect(models('Gemini').getByRole('radio', { name: /Balanced.*Gemini 4 Hydrogen/ })).toBeChecked();
+    await expect.poll(() => json(userData, 'settings.json')?.vision.models).toMatchObject({ anthropic: 'claude-haiku-5-5', google: 'gemini-4-hydrogen' });
+
+    // A key is saved for that service only, and never in the settings file.
+    const keyRow = row('Gemini').locator('.setting', { hasText: 'Gemini API key' });
     await expect(keyRow.getByRole('button', { name: 'Save' })).toBeDisabled();
     await main.getByLabel('Gemini API key').fill('made-up-key-for-the-test');
     await keyRow.getByRole('button', { name: 'Save' }).click();
     await expect(keyRow.getByText('Saved, encrypted on this computer.')).toBeVisible();
     await expect(keyRow.getByRole('button', { name: 'Check' })).toBeVisible();
     await expect(main.getByLabel('Gemini API key')).toHaveCount(0);
+    await expect(row('Gemini').locator('.interest-open')).toContainText('Gemini 4 Hydrogen · used first');
     expect(existsSync(join(userData, 'vision-key-google.bin'))).toBe(true);
     expect(existsSync(join(userData, 'vision-key.bin'))).toBe(false);
     expect(readFileSync(join(userData, 'vision-key-google.bin')).includes('made-up-key-for-the-test')).toBe(false);
     expect(readFileSync(join(userData, 'settings.json'), 'utf8')).not.toContain('made-up-key');
-    await shot(main, '10b-settings-gemini');
-    await service('OpenAI').click();
+    await shot(main, '10b-settings-services');
+
+    await row('OpenAI').locator('.interest-open').click();
     await expect(main.getByLabel('OpenAI API key')).toBeVisible();
-    await expect(models.getByRole('radio', { name: /Fast.*GPT-6 Luna/ })).toBeChecked();
-    await service('Gemini').click();
+    await expect(models('OpenAI').getByRole('radio', { name: /Fast.*GPT-6 Luna/ })).toBeChecked();
+    await expect(models('Gemini')).toHaveCount(0);
+
+    await row('Gemini').locator('.interest-open').click();
     await keyRow.getByRole('button', { name: 'Replace' }).click();
     await expect(main.getByLabel('Gemini API key')).toBeFocused();
     await keyRow.getByRole('button', { name: 'Cancel' }).click();
     await keyRow.getByRole('button', { name: 'Remove' }).click();
     await expect(keyRow.getByText('Key removed.')).toBeVisible();
-    await expect(main.getByLabel('Gemini API key')).toBeVisible();
+    await expect(row('Gemini').locator('.interest-open')).toContainText('No key yet');
     expect(existsSync(join(userData, 'vision-key-google.bin'))).toBe(false);
-    await service('Claude').click();
-    await expect(service('Claude')).toBeChecked();
+    await main.getByRole('button', { name: 'Move Claude up' }).click();
+    await expect.poll(() => json(userData, 'settings.json')?.vision.order).toEqual(['anthropic', 'google', 'openai']);
     await nav(main, 'Groups');
+    // Each group shows its profile picture over the badge once it has been fetched. Practice ones are drawn.
+    await expect(main.locator('.group .avatar.has-photo')).toHaveCount(2);
+    expect(await main.locator('.group .avatar img').first().evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+    // A window is only given pictures of the account's own groups and people, never an arbitrary one.
+    const served = (address: string) =>
+      main.evaluate(
+        (url) =>
+          new Promise<boolean>((resolve) => {
+            const img = new Image();
+            img.onload = () => resolve(true);
+            img.onerror = () => resolve(false);
+            img.src = url;
+          }),
+        address,
+      );
+    expect(await served('dibs-media://pic/demo-alex/group/demo-brick-bazaar')).toBe(true);
+    expect(await served('dibs-media://pic/demo-alex/group/demo-tiny-heroes')).toBe(false);
+    expect(await served('dibs-media://pic/demo-alex/user/19995550199')).toBe(false);
+    expect(await served('dibs-media://pic/nobody/group/demo-brick-bazaar')).toBe(false);
     await shot(main, '11-groups');
   } finally {
     await app.close();
@@ -379,12 +433,16 @@ test('several accounts: a tab each, one collection, and a listening switch each'
   }
 });
 
-test('live against the mock group: one send posts exactly what was typed', async () => {
+test('live against the mock group: one send posts exactly what was typed, and a forward goes to one friend', async () => {
   const { app, main, card } = await launch({ DIBS_ALLOW_LIVE_PRACTICE: '1' });
   try {
     await link(main, ALEX);
     await addPack(main);
     await nav(main, 'Settings');
+    await main.getByLabel('Friend’s name').fill('Sam');
+    await main.getByLabel('Friend’s WhatsApp number').fill('+91 98000 00001');
+    await main.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(main.locator('.friends .setting', { hasText: 'Sam' })).toBeVisible();
     // The choice is saved first and shown once the save comes back.
     await main.getByRole('radio', { name: /Live/ }).click();
     await expect(main.getByRole('radio', { name: /Live/ })).toBeChecked();
@@ -402,11 +460,25 @@ test('live against the mock group: one send posts exactly what was typed', async
     await reply(card).fill('   ');
     await expect(card.getByRole('button', { name: 'Send reply' })).toBeDisabled();
 
+    // Forwarding it instead goes to the friend, answers the card, and posts nothing in the group.
+    await card.getByRole('button', { name: 'Forward', exact: true }).click();
+    await card.getByRole('combobox', { name: 'Search people' }).fill('sam');
+    await expect(card.getByRole('option').first()).toContainText('+919800000001');
+    await card.keyboard.press('Enter');
+    await card.getByRole('button', { name: 'Forward to Sam', exact: true }).click();
+    const pikachu = main.locator('.tile', { hasText: /Pikachu/ }).first();
+    await expect(pikachu.locator('.flag')).toHaveText('Forwarded');
+    await pikachu.click();
+    await expect(main.locator('.detail')).toContainText('You forwarded it to Sam and did not reply.');
+
     // Let every other prompt go unanswered until the lot has finished.
     await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
     await nav(main, 'Activity');
     await expect(main.locator('.log td:nth-child(2)', { hasText: /^Sent$/ })).toHaveCount(1);
     await expect(main.locator('.log tr', { hasText: 'Replied "Sold!" to the item.' })).toHaveCount(1);
+    await expect(main.locator('.log td:nth-child(2)', { hasText: /^Forwarded$/ })).toHaveCount(1);
+    await expect(main.locator('.log tr', { hasText: 'Forwarded it to Sam.' })).toHaveCount(1);
+    await expect(main.locator('.log tr', { hasText: 'You forwarded it instead. No reply was posted to the group.' })).toHaveCount(1);
   } finally {
     await app.close();
   }
@@ -427,7 +499,7 @@ test('appearance, a tall photo on the card, and a long list of groups', async ()
     await expect.poll(() => dark(main)).toBe(false);
     await expect.poll(() => dark(card)).toBe(false);
 
-    // A tall phone photo must not push the reply box and buttons out of the card.
+    // A tall phone photo makes the card narrower, never banded, and the buttons stay inside it.
     await addPack(main);
     await link(main, ALEX);
     await main.getByRole('button', { name: 'Run a practice lot' }).first().click();
@@ -436,13 +508,17 @@ test('appearance, a tall photo on the card, and a long list of groups', async ()
       img.src = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1600"><rect width="900" height="1600" fill="#876"/></svg>')}`;
       return img.decode();
     });
+    await expect.poll(async () => (await cardFit(card)).width).toBeLessThan(300);
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
     const inside = await card.evaluate(() => {
-      const bottom = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().bottom;
-      return { send: bottom('.claim'), foot: bottom('.card-foot'), window: innerHeight, photo: document.querySelector('.card-photo')!.clientHeight };
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return { send: box('.claim').bottom, right: box('.claim-actions').right, width: innerWidth, height: innerHeight, photo: box('.card-photo').height };
     });
-    expect(inside.send).toBeLessThanOrEqual(inside.window);
-    expect(inside.foot).toBeLessThanOrEqual(inside.window);
-    expect(inside.photo).toBeGreaterThanOrEqual(160);
+    expect(inside.send).toBeLessThanOrEqual(inside.height);
+    expect(inside.right).toBeLessThanOrEqual(inside.width);
+    expect(inside.photo).toBeGreaterThanOrEqual(300);
+    // A photo taller than the card can follow is trimmed a little, not squeezed between bands.
+    expect((await cardFit(card)).shapeOff).toBeLessThan(0.1);
     await shot(card, '17-card-tall-photo');
     await card.keyboard.press('Escape');
 
@@ -456,6 +532,127 @@ test('appearance, a tall photo on the card, and a long list of groups', async ()
     await view.hover();
     await main.mouse.wheel(0, 1200);
     await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('forwarding: search 300 contacts, tick several, and pass a photo on from the card or the feed', async () => {
+  const { app, main, card, userData } = await launch();
+  try {
+    // Someone who is not a contact can be added by hand. A short number is not saved.
+    await nav(main, 'Settings');
+    await main.getByLabel('Friend’s name').fill('Aunt May');
+    await main.getByLabel('Friend’s WhatsApp number').fill('12345');
+    await main.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(main.getByText('Use the full number with its country code')).toBeVisible();
+    await main.getByLabel('Friend’s WhatsApp number').fill('+91 98000 00001');
+    await main.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(main.locator('.friends .setting', { hasText: 'Aunt May' })).toContainText('+919800000001');
+    await expect.poll(() => json(userData, 'settings.json')?.friends).toMatchObject([{ name: 'Aunt May', phone: '919800000001' }]);
+    await shot(main, '18-settings-friends');
+
+    await addPack(main);
+    await link(main, ALEX);
+    await main.getByRole('button', { name: 'Run a practice lot' }).click();
+    await expect(heading(card)).toHaveText('Cloud Strife');
+
+    // Forward swaps the reply box for a search over everyone: 300 contacts and the one added by hand.
+    await reply(card).fill('Sold, thanks');
+    await card.getByRole('button', { name: 'Forward', exact: true }).click();
+    const picker = card.getByRole('group', { name: 'Forward to' });
+    const search = card.getByRole('combobox', { name: 'Search people' });
+    await expect(search).toBeFocused();
+    await expect(card.getByRole('option')).toHaveCount(60);
+    await expect(picker).toContainText('241 more. Type a name to find them.');
+    await expect(picker.getByRole('button', { name: 'Forward', exact: true })).toBeDisabled();
+    await expect(card.getByRole('button', { name: 'Skip' })).toHaveCount(0);
+    // The photo steps back to a strip and the window still fits the card.
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0, width: 360 });
+
+    // A few letters find one person among them. Enter ticks them and clears the box for the next.
+    await search.fill('priya ok');
+    await expect(card.getByRole('option')).toHaveCount(1);
+    await card.keyboard.press('Enter');
+    await expect(search).toHaveValue('');
+    await expect(card.getByRole('button', { name: 'Remove Priya Okafor' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Forward to Priya Okafor' })).toBeEnabled();
+    await search.fill('zzz');
+    await expect(picker).toContainText('Nobody called “zzz”.');
+    await search.fill('aunt');
+    await card.getByRole('option', { name: /Aunt May/ }).click();
+    await expect(card.getByRole('option', { name: /Aunt May/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(card.getByRole('button', { name: 'Forward to 2 people' })).toBeEnabled();
+    // The card is only as tall as the people it shows: one match makes it short, and the window follows.
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
+    const short = (await cardFit(card)).height;
+    await shot(card, '19-forward-card');
+    await search.fill('');
+    await expect(card.getByRole('option')).toHaveCount(60);
+    await expect.poll(async () => (await cardFit(card)).height).toBeGreaterThan(short + 150);
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
+    // People show their picture, and those without one keep their initials.
+    await expect.poll(() => picker.locator('.avatar.has-photo').count()).toBeGreaterThan(2);
+    expect(await picker.locator('.avatar:not(.has-photo)').count()).toBeGreaterThan(0);
+    await shot(card, '19b-forward-card-everyone');
+    await search.fill('aunt');
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0, height: short });
+
+    // Escape clears what was typed, then goes back to the reply box, untouched. It does not skip the photo.
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
+    await search.press('Escape');
+    await expect(reply(card)).toHaveValue('Sold, thanks');
+    await expect(heading(card)).toHaveText('Cloud Strife');
+
+    // No more than five at a time.
+    await card.getByRole('button', { name: 'Forward', exact: true }).click();
+    for (let row = 0; row < 6; row += 1) await card.getByRole('option').nth(row).click();
+    await expect(picker.getByRole('alert')).toHaveText('A photo can go to 5 people at a time.');
+    await expect(card.getByRole('button', { name: 'Forward to 5 people' })).toBeEnabled();
+    await card.getByRole('button', { name: 'Back' }).click();
+
+    // Forwarding to two people answers the card: it moves on to the next photo, and no reply was made.
+    await card.getByRole('button', { name: 'Forward', exact: true }).click();
+    await search.fill('aunt');
+    await card.keyboard.press('Enter');
+    await search.fill('priya ok');
+    await card.keyboard.press('Enter');
+    await card.getByRole('button', { name: 'Forward to 2 people' }).click();
+    await expect(heading(card)).toHaveText('Pikachu');
+    const cloud = main.locator('.tile', { hasText: /^650.*Cloud Strife/ });
+    await cloud.click();
+    const detail = main.locator('.detail');
+    await expect(detail).toContainText('Forwarded to');
+    await expect(detail.locator('.forward-note')).toHaveText([/^Aunt May, .*practice, not sent/, /^Priya Okafor, .*practice, not sent/]);
+    await expect.poll(() => json(userData, 'accounts/demo-alex/people.json')).toEqual({ contacts: [], recent: ['919800000001', '121655501' + '15'] });
+
+    // The same photo can go to more people from the feed later. The two who have it lead the list, and cannot get it twice.
+    await detail.getByRole('button', { name: 'Forward', exact: true }).click();
+    await expect(detail.locator('.people-head')).toHaveText(['Recent', 'Everyone']);
+    await expect(detail.getByRole('option').nth(0)).toContainText('Aunt May');
+    await expect(detail.getByRole('option').nth(0)).toContainText('Has it');
+    await expect(detail.getByRole('option').nth(0)).toHaveAttribute('aria-disabled', 'true');
+    await expect(detail.getByRole('option').nth(1)).toContainText('Priya Okafor');
+    await detail.getByRole('combobox', { name: 'Search people' }).fill('bea brandt');
+    await detail.getByRole('option', { name: /Bea Brandt/ }).click();
+    await shot(main, '20-forward-feed');
+    await detail.getByRole('button', { name: 'Forward to Bea Brandt' }).click();
+    await expect(detail.locator('.forward-note')).toHaveCount(3);
+    await expect(detail.getByRole('button', { name: 'Reply to this photo' })).toBeVisible();
+
+    await nav(main, 'Activity');
+    await expect(main.locator('.log tr', { hasText: 'would have forwarded it to Aunt May' })).toHaveCount(1);
+    await expect(main.locator('.log tr', { hasText: 'would have forwarded it to Priya Okafor' })).toHaveCount(1);
+    await expect(main.locator('.log td:nth-child(2)', { hasText: /^Sent$/ })).toHaveCount(0);
+
+    // Someone removed in Settings can no longer be chosen.
+    await nav(main, 'Settings');
+    await main.getByRole('button', { name: 'Remove Aunt May' }).click();
+    await expect.poll(() => json(userData, 'settings.json')?.friends).toEqual([]);
+    await card.getByRole('button', { name: 'Forward', exact: true }).click();
+    await search.fill('aunt');
+    await expect(picker).toContainText('Nobody called “aunt”.');
   } finally {
     await app.close();
   }

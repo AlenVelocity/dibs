@@ -2,6 +2,7 @@ import type { WAMessage } from 'baileys';
 import { describe, expect, it } from 'vitest';
 import { createDibs } from '../../src/core/compose.ts';
 import { demoImages, teachDemo } from '../../src/core/demo.ts';
+import type { Person } from '../../src/core/people.ts';
 import { defaultGroupSettings, defaultSettings } from '../../src/core/settings.ts';
 import { MemoryAuditLog, type GroupInfo, type TransportEvent } from '../../src/core/types.ts';
 import { StubVisionProvider } from '../../src/core/vision/stub.ts';
@@ -29,7 +30,16 @@ const reply = (id: string, quotes: string | null, text: string, fromMe = false):
 
 function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async () => new Uint8Array([1, 2, 3])) {
   const handlers: { [E in keyof WaEvents]?: ((data: WaEvents[E]) => void)[] } = {};
-  const calls = { downloads: [] as string[], sent: [] as { groupId: string; text: string; quoted: WAMessage }[], destroyed: 0, loggedOut: 0 };
+  const calls = {
+    downloads: [] as string[],
+    sent: [] as { groupId: string; text: string; quoted: WAMessage }[],
+    lookedUp: [] as string[],
+    forwarded: [] as { address: string; message: WAMessage }[],
+    contactSyncs: [] as boolean[],
+    pictures: [] as string[],
+    destroyed: 0,
+    loggedOut: 0,
+  };
   const groups: GroupInfo[] = [
     { id: SALE, name: 'Minifig Sale' },
     { id: CHAT, name: 'Family' },
@@ -56,15 +66,36 @@ function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async (
       calls.sent.push({ groupId, text, quoted });
       return `sent-${calls.sent.length}`;
     },
+    picture: async (address) => {
+      calls.pictures.push(address);
+      // The first digits say what WhatsApp answers: 404 none set, 401 hidden, 408 no answer in time, 500 trouble at its end.
+      // As Baileys reports them: WhatsApp's own code in `data` under a plain 500, and a timeout as a 408 status.
+      const refusal = Number(/^(404|401|408|500)/.exec(address)?.[1]);
+      if (refusal === 408) throw Object.assign(new Error('Timed Out'), { output: { statusCode: 408 } });
+      if (refusal) throw Object.assign(new Error('item-not-found'), { data: refusal, output: { statusCode: 500 } });
+      return new TextEncoder().encode(`picture of ${address}`);
+    },
+    findUser: async (phone) => {
+      calls.lookedUp.push(phone);
+      // Numbers starting 000 stand for ones nobody on WhatsApp has.
+      return phone.startsWith('000') ? null : `${phone}@s.whatsapp.net`;
+    },
+    forwardTo: async (address, message) => {
+      calls.forwarded.push({ address, message });
+      return `forward-${calls.forwarded.length}`;
+    },
+    syncContacts: async (all) => void calls.contactSyncs.push(all),
   };
   return { socket, fire, calls };
 }
 
-async function connected(options: { sending?: boolean; bytes?: (message: WAMessage) => Promise<Uint8Array>; watched?: string[] } = {}) {
+async function connected(
+  options: { sending?: boolean | (() => boolean); bytes?: (message: WAMessage) => Promise<Uint8Array>; watched?: string[]; contacts?: Person[] | null } = {},
+) {
   const fake = fakeSocket(options.bytes);
   const watched = new Set(options.watched ?? [SALE]);
   const events: TransportEvent[] = [];
-  const seen = { groups: [] as GroupInfo[], loggedOut: 0 };
+  const seen = { groups: [] as GroupInfo[], loggedOut: 0, contacts: [...(options.contacts ?? [])] };
   const transport = new BaileysTransport({
     open: async () => fake.socket,
     wants: (groupId) => watched.has(groupId),
@@ -72,6 +103,10 @@ async function connected(options: { sending?: boolean; bytes?: (message: WAMessa
     now: () => NOW,
     onGroups: (groups) => void (seen.groups = groups),
     onLoggedOut: () => void (seen.loggedOut += 1),
+    // Passing null leaves the address book alone, as a transport does when nobody asks for it.
+    ...(options.contacts === null
+      ? {}
+      : { onContacts: (people: Person[]) => void seen.contacts.push(...people), hasContacts: () => seen.contacts.length > 0 }),
   });
   transport.subscribe((event) => events.push(event));
   await transport.start();
@@ -259,6 +294,155 @@ describe('posting through WhatsApp', () => {
     await expect(wa.transport.sendQuotedText({ ...ref, messageId: 'unknown' }, 'Sold')).rejects.toThrow('not available to quote');
     wa.fire('connection.update', { connection: 'close' });
     await expect(wa.transport.sendQuotedText(ref, 'Sold')).rejects.toThrow('not connected');
+    expect(wa.calls.sent).toHaveLength(1);
+  });
+});
+
+describe('forwarding a photo to a friend', () => {
+  const ref = { groupId: SALE, messageId: 'A1', senderId: SELLER };
+
+  it('is impossible on a read-only connection, and nobody is even looked up', async () => {
+    const wa = await connected({ sending: false });
+    wa.upsert([photo('A1')]);
+    await wa.transport.settled();
+    await expect(wa.transport.forwardMessage(ref, '919800000001')).rejects.toThrow('only reads');
+    expect(wa.calls.lookedUp).toEqual([]);
+    expect(wa.calls.forwarded).toEqual([]);
+  });
+
+  it('sends the original message, as posted, to that one person', async () => {
+    const wa = await connected({ sending: true });
+    const original = photo('A1', { caption: '650' });
+    wa.upsert([original]);
+    await wa.transport.settled();
+
+    await expect(wa.transport.forwardMessage(ref, '919800000001')).resolves.toEqual({ messageId: 'forward-1' });
+    expect(wa.calls.forwarded).toEqual([{ address: '919800000001@s.whatsapp.net', message: original }]);
+    // A forward is not a reply: nothing is posted in the group.
+    expect(wa.calls.sent).toEqual([]);
+  });
+
+  it('passes on the photo alone, without the group key material or wrapping that arrived with it', async () => {
+    const wa = await connected({ sending: true });
+    const image = { mimetype: 'image/jpeg', caption: '650', fileLength: 120_000 };
+    const wrapped: WAMessage = {
+      ...photo('A1'),
+      message: {
+        senderKeyDistributionMessage: { groupId: SALE, axolotlSenderKeyDistributionMessage: new Uint8Array([9, 9]) },
+        messageContextInfo: { messageSecret: new Uint8Array([7]) },
+        ephemeralMessage: { message: { imageMessage: image } },
+      },
+    };
+    wa.upsert([wrapped]);
+    await wa.transport.settled();
+
+    await wa.transport.forwardMessage(ref, '919800000001');
+    expect(wa.calls.forwarded).toHaveLength(1);
+    expect(wa.calls.forwarded[0]!.message.message).toEqual({ imageMessage: image });
+    expect(wa.calls.forwarded[0]!.message.key).toEqual(wrapped.key);
+  });
+
+  it('sends nothing to a number that is not on WhatsApp, a photo it no longer holds, or while disconnected', async () => {
+    const wa = await connected({ sending: true });
+    wa.upsert([photo('A1')]);
+    await wa.transport.settled();
+
+    await expect(wa.transport.forwardMessage(ref, '000123456789')).rejects.toThrow('not on WhatsApp');
+    await expect(wa.transport.forwardMessage({ ...ref, messageId: 'unknown' }, '919800000001')).rejects.toThrow('not available to forward');
+    wa.fire('connection.update', { connection: 'close' });
+    await expect(wa.transport.forwardMessage(ref, '919800000001')).rejects.toThrow('not connected');
+    expect(wa.calls.forwarded).toEqual([]);
+  });
+});
+
+describe('the address book, for choosing who a photo goes to', () => {
+  it('asks for all of it the first time, and only for changes once some are kept', async () => {
+    const first = await connected();
+    expect(first.calls.contactSyncs).toEqual([true]);
+    // A dropped connection that comes back does not ask for everything again.
+    first.fire('connection.update', { connection: 'close' });
+    first.fire('connection.update', { connection: 'open' });
+    await first.transport.settled();
+    expect(first.calls.contactSyncs).toEqual([true, false]);
+
+    const later = await connected({ contacts: [{ name: 'Sam', phone: '919800000001' }] });
+    expect(later.calls.contactSyncs).toEqual([false]);
+  });
+
+  it('is never asked for when nothing wants it', async () => {
+    const wa = await connected({ contacts: null });
+    expect(wa.calls.contactSyncs).toEqual([]);
+  });
+
+  it('keeps a name and a number for each saved contact, and nothing else', async () => {
+    const wa = await connected();
+    wa.fire('contacts.upsert', [
+      { id: '919800000001@s.whatsapp.net', name: ' Sam Okafor ' },
+      // A hidden id, with the number given beside it.
+      { id: '52587898339574@lid', name: 'Ria', phoneNumber: '447700900123@s.whatsapp.net' },
+      // No saved name, no number WhatsApp will tell, a group: none can be searched for or forwarded to.
+      { id: '919800000002@s.whatsapp.net' },
+      { id: '68826850930790@lid', name: 'Hidden' },
+      { id: SALE, name: 'Minifig Sale' },
+    ]);
+    expect(wa.seen.contacts).toEqual([
+      { name: 'Sam Okafor', phone: '919800000001' },
+      { name: 'Ria', phone: '447700900123' },
+    ]);
+  });
+});
+
+describe('profile pictures', () => {
+  const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null);
+
+  it('asks WhatsApp for a group’s picture by its id and a person’s by their number', async () => {
+    const { transport, calls } = await connected();
+    expect(text(await transport.picture('group', SALE))).toBe(`picture of ${SALE}`);
+    expect(text(await transport.picture('user', '12165550115'))).toBe('picture of 12165550115@s.whatsapp.net');
+    expect(calls.pictures).toEqual([SALE, '12165550115@s.whatsapp.net']);
+    // Looking at a picture posts nothing anywhere.
+    expect(calls.sent).toEqual([]);
+    expect(calls.forwarded).toEqual([]);
+  });
+
+  it('has none when the person has not set one or does not show it to this account', async () => {
+    const { transport } = await connected();
+    expect(await transport.picture('user', '40455501234')).toBeNull();
+    expect(await transport.picture('user', '40155501234')).toBeNull();
+  });
+
+  it('says so when WhatsApp could not be asked, so it is tried again later', async () => {
+    const { transport, calls } = await connected();
+    await expect(transport.picture('user', '40855501234')).rejects.toThrow();
+    await expect(transport.picture('user', '50055501234')).rejects.toThrow();
+    await transport.stop();
+    calls.pictures.length = 0;
+    await expect(transport.picture('group', SALE)).rejects.toThrow(/not connected/);
+    expect(calls.pictures).toEqual([]);
+  });
+
+  it('never asks about something that is not a group id or a phone number', async () => {
+    const { transport, calls } = await connected();
+    expect(await transport.picture('group', '12165550115@s.whatsapp.net')).toBeNull();
+    expect(await transport.picture('user', SALE)).toBeNull();
+    expect(await transport.picture('user', '../../etc')).toBeNull();
+    expect(calls.pictures).toEqual([]);
+  });
+});
+
+describe('an account switched between practice and live', () => {
+  it('can post only while it is live, and stops the moment it goes back to practice', async () => {
+    const ref = { groupId: SALE, messageId: 'A1', senderId: SELLER };
+    let mode: 'practice' | 'live' = 'practice';
+    const wa = await connected({ sending: () => mode === 'live' });
+    wa.upsert([photo('A1')]);
+    await wa.transport.settled();
+
+    await expect(wa.transport.sendQuotedText(ref, 'Sold')).rejects.toThrow('only reads');
+    mode = 'live';
+    await expect(wa.transport.sendQuotedText(ref, 'Sold')).resolves.toEqual({ messageId: 'sent-1' });
+    mode = 'practice';
+    await expect(wa.transport.sendQuotedText(ref, 'Sold')).rejects.toThrow('only reads');
     expect(wa.calls.sent).toHaveLength(1);
   });
 });

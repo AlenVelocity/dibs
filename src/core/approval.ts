@@ -105,10 +105,10 @@ export class ApprovalGate {
   }
 
   /** The person said no. Nothing is sent. */
-  decline(promptId: string): PromptView | null {
+  decline(promptId: string, why = 'You skipped it. Nothing was sent.'): PromptView | null {
     const prompt = this.take(promptId);
     if (!prompt) return null;
-    this.log('prompt-declined', prompt, 'You skipped it. Nothing was sent.');
+    this.log('prompt-declined', prompt, why);
     return view(prompt);
   }
 

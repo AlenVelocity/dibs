@@ -2,11 +2,26 @@ import { useMemo, useState } from 'react';
 import type { ItemView } from '../../core/types.ts';
 import { VISION_CATALOGUE } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
-import { ClaimBox, confidenceWord, FigureList, itemName, itemStanding, Mark, Photo, saleSentence, standing, Strip, Studs } from '../components.tsx';
+import {
+  Avatar,
+  ClaimBox,
+  confidenceWord,
+  FigureList,
+  itemName,
+  itemStanding,
+  Mark,
+  PeoplePicker,
+  Photo,
+  saleSentence,
+  standing,
+  Strip,
+  Studs,
+} from '../components.tsx';
 import { clockTime, dibs } from '../state.ts';
 
 interface Lot {
   id: string;
+  groupId: string;
   groupName: string;
   startedAt: number;
   items: ItemView[];
@@ -15,7 +30,7 @@ interface Lot {
 function lotsOf(items: ItemView[]): Lot[] {
   const lots = new Map<string, Lot>();
   for (const item of items) {
-    const lot = lots.get(item.lotId) ?? { id: item.lotId, groupName: item.groupName, startedAt: item.timestamp, items: [] };
+    const lot = lots.get(item.lotId) ?? { id: item.lotId, groupId: item.ref.groupId, groupName: item.groupName, startedAt: item.timestamp, items: [] };
     lot.items.push(item);
     lot.startedAt = Math.min(lot.startedAt, item.timestamp);
     lots.set(item.lotId, lot);
@@ -74,6 +89,8 @@ function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean;
 
 function Detail({ item, account }: { item: ItemView; account: AccountState }) {
   const [problem, setProblem] = useState<string | null>(null);
+  const [forwarding, setForwarding] = useState(false);
+  const practice = account.settings.mode !== 'live';
   const prompt = account.feed.prompts.find((candidate) => candidate.itemId === item.id);
   const several = item.figures.length > 1;
   // Any photo still up for grabs can be replied to: one you skipped, one that timed out, one Dibs never asked about.
@@ -133,14 +150,54 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
             {item.groupName}, {clockTime(item.timestamp)}
           </dd>
         </div>
+        {item.forwards.length > 0 && (
+          <div>
+            <dt>Forwarded to</dt>
+            <dd>
+              {item.forwards.map((note) => (
+                <span key={`${note.phone}-${note.at}`} className="forward-note">
+                  {note.to}, <span className="num">{clockTime(note.at)}</span>
+                  {note.practice ? ' (practice, not sent)' : ''}
+                </span>
+              ))}
+            </dd>
+          </div>
+        )}
       </dl>
       {prompt && (
-        <ClaimBox key={prompt.id} accountId={account.account.id} prompt={prompt} practice={account.settings.mode !== 'live'} onProblem={setProblem} />
+        <ClaimBox
+          key={prompt.id}
+          accountId={account.account.id}
+          prompt={prompt}
+          practice={practice}
+          hidden={forwarding}
+          onForward={() => setForwarding(true)}
+          onProblem={setProblem}
+        />
       )}
-      {canReply && (
-        <button type="button" className="btn detail-reply" onClick={() => void reply()}>
-          Reply to this photo
-        </button>
+      {/* Any photo still in the feed can be passed on, claimed or not. With a reply box open, Forward is in the box. */}
+      {forwarding && (
+        <PeoplePicker
+          accountId={account.account.id}
+          itemId={item.id}
+          sentTo={item.forwards}
+          onDone={() => setForwarding(false)}
+          onBack={() => setForwarding(false)}
+        />
+      )}
+      {!prompt && !forwarding && (
+        <div className="detail-actions">
+          {canReply && (
+            <button type="button" className="btn detail-reply" onClick={() => void reply()}>
+              Reply to this photo
+            </button>
+          )}
+          {item.status !== 'checking' && (
+            <button type="button" className="btn detail-reply" onClick={() => setForwarding(true)}>
+              Forward
+            </button>
+          )}
+        </div>
       )}
       {problem && (
         <p className="problem" role="alert">
@@ -173,6 +230,10 @@ export function Feed({
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const nothingCollected = state.profile.interests.filter((interest) => interest.enabled).length === 0;
   const real = account.account.kind === 'whatsapp';
+  // The services that can be asked, first choice first, and the one covering for it if it is failing.
+  const keyed = state.settings.vision.order.filter((id) => state.vision.keys[id]);
+  const first = keyed[0];
+  const standIn = keyed.find((id) => !state.vision.failing[id]);
   const watching = Object.values(account.settings.groups).filter((group) => group.watching).length;
   const { connection } = account.feed;
 
@@ -227,9 +288,20 @@ export function Feed({
           </div>
         )}
 
-        {real && !state.vision.keys[state.settings.vision.service] && (
+        {real && keyed.length === 0 && (
           <div className="notice" style={{ marginBottom: 24 }}>
-            <strong>Add your {VISION_CATALOGUE[state.settings.vision.service].name} API key.</strong> Until then photos are listed and not checked.
+            <strong>Add an API key.</strong> Until then photos are listed and not checked.
+            <br />
+            <button type="button" className="btn" onClick={onOpenSettings}>
+              Open Settings
+            </button>
+          </div>
+        )}
+
+        {real && first && state.vision.failing[first] && (
+          <div className="notice" style={{ marginBottom: 24 }}>
+            <strong>{VISION_CATALOGUE[first].name} is not answering.</strong> {state.vision.failing[first]}{' '}
+            {standIn ? `${VISION_CATALOGUE[standIn].name} is checking photos in its place.` : 'Photos are listed and not checked.'}
             <br />
             <button type="button" className="btn" onClick={onOpenSettings}>
               Open Settings
@@ -290,7 +362,10 @@ export function Feed({
             {lots.map((lot) => (
               <section className="lot" key={lot.id}>
                 <div className="lot-head">
-                  <h3>{lot.groupName}</h3>
+                  <h3>
+                    <Avatar name={lot.groupName} picture={{ accountId: account.account.id, kind: 'group', id: lot.groupId }} small />
+                    {lot.groupName}
+                  </h3>
                   <span className="num">
                     {lot.items.length} {lot.items.length === 1 ? 'figure' : 'figures'} · {clockTime(lot.startedAt)}
                   </span>

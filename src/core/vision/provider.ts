@@ -71,7 +71,7 @@ export class UnsupportedImageError extends Error {}
 /** The service answered, but not with something usable: it declined, or ran out of room. */
 export class NoVerdictError extends Error {}
 
-export type ServiceFailure = 'key' | 'model' | 'busy' | 'unreachable' | 'other';
+export type ServiceFailure = 'key' | 'credit' | 'model' | 'busy' | 'unreachable' | 'other';
 
 /** The service could not be used at all. `kind` says why, so the app can say what to do about it. */
 export class VisionServiceError extends Error {

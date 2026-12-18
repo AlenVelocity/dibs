@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { MAX_CLAIM_LENGTH } from '../core/listing.ts';
-import { confidenceRank, REFUSAL_TEXT, type Confidence, type FigureView, type ItemView, type PromptView } from '../core/types.ts';
-import { mediaUrl } from '../shared/api.ts';
+import { findPeople, MAX_PICKED, shownPhone, type Person } from '../core/people.ts';
+import { confidenceRank, REFUSAL_TEXT, type Confidence, type FigureView, type ForwardNote, type ItemView, type PromptView } from '../core/types.ts';
+import { mediaUrl, pictureUrl, type PeopleList, type PictureOf } from '../shared/api.ts';
 import { figureName, priceLabel } from '../shared/naming.ts';
-import { dibs } from './state.ts';
+import { dibs, usePictureVersion, useSeen } from './state.ts';
 
 export { figureName, itemName, priceLabel, saleSentence } from '../shared/naming.ts';
 
@@ -37,19 +38,43 @@ export function Strip() {
 const HUES = [205, 28, 150, 268, 48, 338, 178, 96];
 const TILTS = [-5, 3, -2, 5, -4, 2];
 
-/** A group or an account as a pin badge with its initials. Colour and tilt come from the name, so they stay the same. */
-export function Avatar({ name }: { name: string }) {
+/**
+ * A group, an account or a person as a pin badge with its initials. Colour and
+ * tilt come from the name, so they stay the same. With `picture`, the WhatsApp
+ * profile picture covers the badge once it has loaded; the initials stay for
+ * anyone who has none, hides it, or has not been fetched yet.
+ */
+export function Avatar({ name, picture, small }: { name: string; picture?: PictureOf; small?: boolean }) {
+  const badge = useRef<HTMLSpanElement>(null);
+  const seen = useSeen(badge, picture !== undefined);
+  const version = usePictureVersion(picture);
+  const source = picture && seen ? pictureUrl(picture, version) : null;
+  // Which address loaded last. A badge reused for someone else falls back to initials until theirs loads.
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const who = picture ? `${picture.accountId} ${picture.kind} ${picture.id}` : '';
+  const shown = loaded !== null && loaded.startsWith(`${who} `);
   const words = name.split(/\s+/).map((word) => Array.from(word).find((letter) => /[\p{L}\p{N}]/u.test(letter)) ?? '');
   const initials = words.filter(Boolean).slice(0, 2).join('').toLocaleUpperCase() || '#';
   let hash = 0;
   for (const letter of name) hash = (hash * 31 + letter.codePointAt(0)!) % 9973;
   return (
     <span
-      className="avatar"
+      ref={badge}
+      className={`avatar${small ? ' is-small' : ''}${shown ? ' has-photo' : ''}`}
       style={{ '--hue': HUES[hash % HUES.length], '--tilt': `${TILTS[hash % TILTS.length]}deg` } as React.CSSProperties}
       aria-hidden="true"
     >
       {initials}
+      {source && (
+        <img
+          key={who}
+          src={source}
+          alt=""
+          draggable={false}
+          onLoad={() => setLoaded(`${who} ${version}`)}
+          onError={() => setLoaded(null)}
+        />
+      )}
     </span>
   );
 }
@@ -125,11 +150,17 @@ const figureNote = (figure: FigureView): string | null => {
   return null;
 };
 
-/** Every figure in a photo, by number. */
-export function FigureList({ item }: { item: ItemView }) {
+/**
+ * The figures in a photo, by number. `wantedOnly` leaves out the ones that are
+ * not on the list: on the card the photo already shows them, and only the
+ * wanted ones decide what to reply.
+ */
+export function FigureList({ item, wantedOnly = false }: { item: ItemView; wantedOnly?: boolean }) {
+  const wanted = item.figures.filter((figure) => figure.best && figure.outcome !== 'skip');
+  const shown = wantedOnly && wanted.length > 0 ? wanted : item.figures;
   return (
-    <ol className="figures" aria-label="Figures in this photo">
-      {item.figures.map((figure) => {
+    <ol className="figures" aria-label={shown.length < item.figures.length ? 'Figures on your list in this photo' : 'Figures in this photo'}>
+      {shown.map((figure) => {
         const note = figureNote(figure);
         return (
           <li key={figure.number} className={note && note !== 'Yours' ? 'is-gone' : undefined}>
@@ -152,8 +183,14 @@ export function standing(item: ItemView): { label: string; kind: 'asking' | 'you
   if (item.missed) return { label: 'Missed', kind: 'missed' };
   if (item.availability === 'removed') return { label: 'Removed', kind: 'plain' };
   if (item.availability === 'claimed-by-other') return { label: 'Gone', kind: 'plain' };
-  if (item.promptState === 'declined') return { label: 'Skipped', kind: 'plain' };
+  if (item.promptState === 'declined') return { label: passedOn(item) ? 'Forwarded' : 'Skipped', kind: 'plain' };
   return null;
+}
+
+/** The friends a photo really went to; practice forwards do not count. */
+function passedOn(item: ItemView): string | null {
+  const names = item.forwards.filter((note) => !note.practice).map((note) => note.to);
+  return names.length > 0 ? names.join(' and ') : null;
 }
 
 /** One sentence on where an item stands. */
@@ -167,12 +204,227 @@ export function itemStanding(item: ItemView): string {
   if (item.availability === 'claimed-by-other') return 'Someone else claimed it.';
   if (item.availability === 'removed') return 'The seller removed it.';
   if (item.promptState === 'open') return 'Waiting for your answer.';
-  if (item.promptState === 'declined') return 'You skipped it.';
+  if (item.promptState === 'declined') {
+    const friends = passedOn(item);
+    return friends ? `You forwarded it to ${friends} and did not reply.` : 'You skipped it.';
+  }
   if (item.promptState === 'expired') return 'The prompt timed out. Nothing was sent.';
   if (item.status === 'maybe') return 'A weak match, so Dibs did not interrupt you.';
   if (item.status === 'skip') return item.note ?? 'Not on your list.';
   if (item.status === 'checking') return 'Dibs is looking at the photo.';
   return item.note ?? 'Still available.';
+}
+
+/** How many people the list draws at once. Typing narrows it down to the rest. */
+const PEOPLE_SHOWN = 60;
+
+/**
+ * Choosing who a photo goes to. Type to find someone among the account's
+ * contacts; the people forwarded to lately are on top until something is
+ * typed. Several can be ticked. Nothing is sent until the forward button is
+ * pressed.
+ */
+export function PeoplePicker({
+  accountId,
+  itemId,
+  sentTo,
+  onDone,
+  onBack,
+  onProblem,
+}: {
+  accountId: string;
+  itemId: string;
+  /** Who already has this photo, so they are not offered again. */
+  sentTo: ForwardNote[];
+  onDone: () => void;
+  onBack: () => void;
+  /** Called with who was not reached when the photo went to some of the people chosen. */
+  onProblem?: (problem: string) => void;
+}) {
+  const id = useId();
+  const [list, setList] = useState<PeopleList | null>(null);
+  const [typed, setTyped] = useState('');
+  const [picked, setPicked] = useState<Person[]>([]);
+  const [active, setActive] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const rowsBox = useRef<HTMLUListElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+
+  // In the feed the details scroll, so bring the whole search into view when it opens.
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest' });
+  }, [list !== null]);
+
+  useEffect(() => {
+    let wanted = true;
+    void dibs()
+      .people(accountId)
+      .then((found) => {
+        if (wanted) setList(found);
+      });
+    return () => {
+      wanted = false;
+    };
+  }, [accountId]);
+
+  const has = useMemo(() => new Set(sentTo.map((note) => note.phone)), [sentTo]);
+  const searching = typed.trim() !== '';
+  const { rows, recent, more } = useMemo(() => {
+    if (!list) return { rows: [] as Person[], recent: 0, more: 0 };
+    // Nothing typed: the people forwarded to lately first, then everyone by name.
+    const first = searching ? [] : list.recent;
+    const rest = findPeople(list.people, typed).filter((person) => !first.some((latest) => latest.phone === person.phone));
+    const all = [...first, ...rest];
+    return { rows: all.slice(0, PEOPLE_SHOWN), recent: first.length, more: Math.max(0, all.length - PEOPLE_SHOWN) };
+  }, [list, typed, searching]);
+  const at = Math.min(active, Math.max(0, rows.length - 1));
+
+  useEffect(() => {
+    rowsBox.current?.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
+  }, [at, typed]);
+
+  const toggle = (person: Person) => {
+    if (busy || has.has(person.phone)) return;
+    setProblem(null);
+    if (picked.some((chosen) => chosen.phone === person.phone)) return setPicked(picked.filter((chosen) => chosen.phone !== person.phone));
+    if (picked.length >= MAX_PICKED) return setProblem(`A photo can go to ${MAX_PICKED} people at a time.`);
+    setPicked([...picked, person]);
+  };
+
+  const send = async () => {
+    if (busy || picked.length === 0) return;
+    setBusy(true);
+    setProblem(null);
+    const outcomes = await dibs().forward(accountId, itemId, picked.map((person) => person.phone));
+    setBusy(false);
+    const missed = picked.flatMap((person, index) => {
+      const outcome = outcomes[index];
+      if (outcome?.kind === 'forwarded' || outcome?.kind === 'practice') return [];
+      const why = outcome?.message ?? 'Nothing came back from WhatsApp.';
+      return [{ person, text: outcome?.kind === 'failed' ? `It may not have reached ${person.name}. ${why}` : `Not sent to ${person.name}. ${why}` }];
+    });
+    if (missed.length === 0) return onDone();
+    const text = missed.map((miss) => miss.text).join(' ');
+    setPicked(missed.map((miss) => miss.person));
+    setProblem(text);
+    if (missed.length < picked.length) onProblem?.(text);
+  };
+
+  const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (rows.length > 0) setActive((at + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      // Enter ticks the highlighted person. With Cmd or Ctrl it sends, the way a message does.
+      if (event.metaKey || event.ctrlKey) return void send();
+      const person = rows[at];
+      if (!person) return;
+      toggle(person);
+      if (searching) setTyped('');
+    } else if (event.key === 'Backspace' && typed === '' && picked.length > 0) {
+      setPicked(picked.slice(0, -1));
+    } else if (event.key === 'Escape') {
+      // Escape steps back one thing at a time and never skips the photo from here.
+      event.stopPropagation();
+      if (typed) setTyped('');
+      else onBack();
+    }
+  };
+
+  const names = picked.length === 1 ? picked[0]!.name : `${picked.length} people`;
+
+  return (
+    <div className="people" ref={box} role="group" aria-label="Forward to">
+      <div className="people-find">
+        {picked.map((person) => (
+          <button key={person.phone} type="button" className="people-chosen" disabled={busy} onClick={() => toggle(person)} aria-label={`Remove ${person.name}`}>
+            <span className="clip">{person.name}</span>
+            <span aria-hidden="true">×</span>
+          </button>
+        ))}
+        <input
+          type="text"
+          role="combobox"
+          aria-label="Search people"
+          aria-expanded="true"
+          aria-controls={`${id}-rows`}
+          aria-activedescendant={rows[at] ? `${id}-${at}` : undefined}
+          placeholder={picked.length > 0 ? 'Add someone' : 'Search people'}
+          value={typed}
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          disabled={busy}
+          onChange={(event) => {
+            setTyped(event.target.value);
+            setActive(0);
+          }}
+          onKeyDown={onKey}
+        />
+      </div>
+      <ul id={`${id}-rows`} ref={rowsBox} className="people-rows" role="listbox" aria-label="People" aria-multiselectable="true">
+        {rows.map((person, index) => {
+          const chosen = picked.some((one) => one.phone === person.phone);
+          const had = has.has(person.phone);
+          return (
+            <Fragment key={person.phone}>
+              {recent > 0 && index === 0 && (
+                <li role="presentation" className="people-head">
+                  Recent
+                </li>
+              )}
+              {recent > 0 && index === recent && (
+                <li role="presentation" className="people-head">
+                  Everyone
+                </li>
+              )}
+              <li
+                id={`${id}-${index}`}
+                role="option"
+                aria-selected={chosen}
+                aria-disabled={had || undefined}
+                className={`${index === at ? 'is-active' : ''}${chosen ? ' is-chosen' : ''}${had ? ' is-had' : ''}`}
+                // Keeps the typing place in the search box while people are ticked with the mouse.
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseMove={() => setActive(index)}
+                onClick={() => toggle(person)}
+              >
+                <i className="tick" aria-hidden="true" />
+                <Avatar name={person.name} picture={{ accountId, kind: 'user', id: person.phone }} small />
+                <span className="clip">{person.name}</span>
+                <span className="people-phone num">{had ? 'Has it' : shownPhone(person.phone)}</span>
+              </li>
+            </Fragment>
+          );
+        })}
+        {list && rows.length === 0 && (
+          <li role="presentation" className="people-none">
+            {searching ? `Nobody called “${typed.trim()}”.` : 'No contacts yet. They come from WhatsApp once the account has connected. People can also be added in Settings.'}
+          </li>
+        )}
+        {more > 0 && (
+          <li role="presentation" className="people-none">
+            {more} more. Type a name to find them.
+          </li>
+        )}
+      </ul>
+      {problem && (
+        <p className="problem" role="alert">
+          {problem}
+        </p>
+      )}
+      <div className="people-actions">
+        <button type="button" className="btn" disabled={busy} onClick={onBack}>
+          Back
+        </button>
+        <button type="button" className="btn btn-strong" disabled={busy || picked.length === 0} onClick={() => void send()}>
+          <span className="clip">{busy ? 'Forwarding…' : picked.length === 0 ? 'Forward' : `Forward to ${names}`}</span>
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -184,12 +436,21 @@ export function ClaimBox({
   accountId,
   prompt,
   practice,
+  compact = false,
+  hidden = false,
+  onForward,
   onProblem,
 }: {
   /** The account the item was posted to, and so the one that would reply. */
   accountId: string;
   prompt: PromptView;
   practice: boolean;
+  /** On the card: short button names and no caption above the box. */
+  compact?: boolean;
+  /** Kept out of sight, with what was typed, while someone is being chosen to forward to. */
+  hidden?: boolean;
+  /** Opens the choice of who to forward the photo to instead of answering. */
+  onForward?: () => void;
   /** Called with why nothing was sent, when the prompt has closed. */
   onProblem?: (problem: string | null) => void;
 }) {
@@ -220,16 +481,20 @@ export function ClaimBox({
   };
 
   const moved = basis !== null && basis !== prompt.suggestedText && text.trim() !== prompt.suggestedText;
+  const sendName = practice ? 'Send (practice)' : 'Send reply';
 
   return (
     <form
-      className="claim"
+      className={compact ? 'claim is-compact' : 'claim'}
+      hidden={hidden}
       onSubmit={(event) => {
         event.preventDefault();
         if (!busy) void send();
       }}
     >
-      <label htmlFor={id}>Your reply</label>
+      <label htmlFor={id} className={compact ? 'sr-only' : undefined}>
+        Your reply
+      </label>
       <input
         id={id}
         type="text"
@@ -265,11 +530,17 @@ export function ClaimBox({
         </p>
       )}
       <div className="claim-actions">
+        {onForward && (
+          <button type="button" className="btn" disabled={busy} onClick={onForward}>
+            Forward
+          </button>
+        )}
         <button type="button" className="btn" disabled={busy} onClick={() => void dibs().decline(accountId, prompt.id)}>
           {prompt.asked ? 'Cancel' : 'Skip'}
         </button>
-        <button type="submit" className="btn btn-claim" disabled={busy || !text.trim()}>
-          {busy ? 'Sending…' : practice ? 'Send (practice)' : 'Send reply'}
+        {/* In practice the button is hollow, like the dot a practice reply leaves in the feed. */}
+        <button type="submit" className={practice ? 'btn btn-claim is-practice' : 'btn btn-claim'} disabled={busy || !text.trim()} aria-label={compact ? sendName : undefined}>
+          {busy ? 'Sending…' : compact ? 'Send' : sendName}
         </button>
       </div>
     </form>

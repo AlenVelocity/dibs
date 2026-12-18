@@ -19,6 +19,8 @@ export interface OpenAIVisionOptions {
   model: string;
   fetch?: Fetch;
   timeoutMs?: number;
+  /** False gives up after one try. */
+  retry?: boolean;
 }
 
 interface ResponsesReply {
@@ -47,6 +49,7 @@ export class OpenAIVisionProvider implements VisionProvider {
       url: `${BASE}/responses`,
       headers: { authorization: `Bearer ${apiKey}` },
       timeoutMs: this.options.timeoutMs ?? 30_000,
+      retry: this.options.retry,
       body: {
         model,
         // The photo is not kept by the service after it answers.

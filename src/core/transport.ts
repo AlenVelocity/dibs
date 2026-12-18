@@ -14,9 +14,14 @@ export interface TransportReader {
   canQuote(ref: MessageRef): boolean;
 }
 
-/** The write half. Only ClaimService is given one. */
+/** Thrown when a send was stopped before anything left: it is certain nothing was sent, so trying again is safe. */
+export class NotSentError extends Error {}
+
+/** The write half. Only ClaimService and ForwardService are given one. */
 export interface TransportSender {
   sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }>;
+  /** Forwards the original message, photo and caption, to one person. `phone` is digits only, country code first. */
+  forwardMessage(ref: MessageRef, phone: string): Promise<{ messageId: string }>;
 }
 
 export type Transport = TransportReader & TransportSender;
@@ -36,6 +41,7 @@ export function splitTransport(transport: Transport): {
   };
   const sender: TransportSender = {
     sendQuotedText: (ref, text) => transport.sendQuotedText(ref, text),
+    forwardMessage: (ref, phone) => transport.forwardMessage(ref, phone),
   };
   return { reader, sender };
 }

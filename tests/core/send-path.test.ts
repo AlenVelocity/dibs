@@ -32,6 +32,15 @@ describe('who is allowed to send', () => {
     ]);
   });
 
+  it('only the transports and ForwardService touch forwardMessage', () => {
+    expect(filesMentioning('forwardMessage')).toEqual(['core/forward.ts', 'core/mock-transport.ts', 'core/transport.ts', 'whatsapp/baileys-transport.ts']);
+  });
+
+  it('only the wiring calls forwardFromUser, and only the main process calls userForwards', () => {
+    expect(filesMentioning('forwardFromUser')).toEqual(['core/compose.ts', 'core/forward.ts']);
+    expect(filesMentioning('userForwards').filter((path) => !path.startsWith('main/'))).toEqual(['core/compose.ts']);
+  });
+
   it('only the wiring calls approveFromUser, and only the main process calls userApproves', () => {
     expect(filesMentioning('approveFromUser')).toEqual(['core/approval.ts', 'core/compose.ts']);
     expect(filesMentioning('userApproves').filter((path) => !path.startsWith('main/'))).toEqual(['core/compose.ts']);

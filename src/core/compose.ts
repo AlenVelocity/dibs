@@ -1,10 +1,11 @@
 import { ApprovalGate, ClaimService } from './approval.ts';
 import { Classifier } from './classifier.ts';
 import { Engine, type MediaStore } from './engine.ts';
+import { ForwardService } from './forward.ts';
 import type { Profile } from './interests.ts';
 import type { Settings } from './settings.ts';
 import { splitTransport, type Transport } from './transport.ts';
-import type { AuditLog, ClaimOutcome, ItemView, PromptView } from './types.ts';
+import type { AuditLog, ClaimOutcome, ForwardOutcome, ItemView, PromptView, Recipient } from './types.ts';
 import type { VisionProvider } from './vision/provider.ts';
 
 export interface DibsOptions {
@@ -37,11 +38,17 @@ export interface Dibs {
   userDeclines(promptId: string): void;
   /** The person wants to reply to a photo in the feed. Opens the reply box and sends nothing. */
   userAsks(itemId: string): { ok: true } | { ok: false; error: string };
+  /**
+   * The person chose a friend to forward a photo to. The only way anything is
+   * forwarded. A question still open about that photo is closed as skipped.
+   */
+  userForwards(itemId: string, people: Recipient[]): Promise<ForwardOutcome[]>;
 }
 
 /**
  * Wires the app together. The transport is split here: the engine gets the
- * read half, and the send half goes to ClaimService and nowhere else.
+ * read half, and the send half goes to ClaimService and ForwardService and
+ * nowhere else.
  */
 export function createDibs(options: DibsOptions): Dibs {
   const { reader, sender } = splitTransport(options.transport);
@@ -87,9 +94,40 @@ export function createDibs(options: DibsOptions): Dibs {
     },
   });
 
+  const forwards = new ForwardService({
+    sender,
+    audit: options.audit,
+    now,
+    context: {
+      mode: () => options.settings().mode,
+      canForward: (ref) => reader.canQuote(ref),
+    },
+  });
+
   return {
     engine,
     classifier,
+    async userForwards(itemId, people) {
+      const { items, prompts } = engine.snapshot();
+      const item = items.find((candidate) => candidate.id === itemId);
+      if (!item) return people.map(() => ({ kind: 'refused', at: now(), message: 'That photo is no longer in the feed.' }));
+      // One person at a time, in the order they were chosen. Each gets their own answer.
+      const outcomes: ForwardOutcome[] = [];
+      for (const to of people) {
+        const outcome = await forwards.forwardFromUser(item, to);
+        outcomes.push(outcome);
+        if (outcome.kind === 'forwarded' || outcome.kind === 'practice') {
+          engine.noteForward(item.id, { to: outcome.to, phone: to.phone, at: outcome.at, practice: outcome.kind === 'practice' });
+        }
+      }
+      if (outcomes.some((outcome) => outcome.kind === 'forwarded' || outcome.kind === 'practice')) {
+        // Passing it on is an answer: the question about it closes without a reply.
+        const open = prompts.find((prompt) => prompt.itemId === item.id);
+        const declined = open && gate.decline(open.id, 'You forwarded it instead. No reply was posted to the group.');
+        if (declined) engine.noteDeclined(declined);
+      }
+      return outcomes;
+    },
     async userApproves(promptId, text) {
       const approved = gate.approveFromUser(promptId, text);
       if (!approved.ok) {

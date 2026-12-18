@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, protocol, safeStorage, screen, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import QRCode from 'qrcode';
 import { Classifier } from '../core/classifier.ts';
 import { createDibs } from '../core/compose.ts';
-import { DEMO_ACCOUNTS, demoImages, demoScenario, teachDemo, type DemoAccount } from '../core/demo.ts';
+import { DEMO_ACCOUNTS, DEMO_CONTACTS, demoImages, demoPicture, demoScenario, teachDemo, type DemoAccount } from '../core/demo.ts';
 import { emptyProfile, normalize, ProfileSchema, type Profile } from '../core/interests.ts';
 import { MockTransport } from '../core/mock-transport.ts';
+import { addContacts, emptyPeople, everyone, MAX_PICKED, noteRecent, PeopleFileSchema, recentPeople, type PeopleFile, type Person } from '../core/people.ts';
+import { PictureIndexSchema, pictureKey, PictureStore, type PictureIndex, type PictureKind } from '../core/pictures.ts';
 import {
   AccountSettingsSchema,
   defaultAccountSettings,
@@ -17,10 +19,10 @@ import {
   SharedSettingsSchema,
   type AccountSettings,
   type SharedSettings,
-  chosenModel,
 } from '../core/settings.ts';
 import type { Transport } from '../core/transport.ts';
-import type { AuditEntry, AuditLog, GroupInfo, ItemImage } from '../core/types.ts';
+import type { AuditEntry, AuditLog, ForwardOutcome, GroupInfo, ItemImage } from '../core/types.ts';
+import { AllFailedError, ChainVisionProvider, NoServiceError, type ChainLink } from '../core/vision/chain.ts';
 import { checkVisionKey, createVisionProvider } from '../core/vision/create.ts';
 import { checkFailureText, keyCheckText } from '../core/vision/failure.ts';
 import { isVisionService, VISION_CATALOGUE, VISION_SERVICES, type VisionService } from '../core/vision/models.ts';
@@ -33,6 +35,7 @@ import {
   type Asking,
   type KeyTestResult,
   type LinkingView,
+  type PeopleList,
   type SaveResult,
 } from '../shared/api.ts';
 import { itemName } from '../shared/naming.ts';
@@ -160,6 +163,12 @@ interface Session {
   practiceRunning: boolean;
   problem: string | null;
   ticker: ReturnType<typeof setInterval>;
+  /** Who a photo can be forwarded to from this account, and who it went to lately. */
+  people: PeopleFile;
+  peopleFile: string;
+  peopleSaving: ReturnType<typeof setTimeout> | null;
+  /** Profile pictures of the account's groups and people, fetched as they come on screen. */
+  pictures: PictureStore;
 }
 
 /** Linked accounts, in the order they were linked. That is the order of the tabs. */
@@ -171,16 +180,21 @@ let mainWindow: BrowserWindow | null = null;
 let promptWindow: BrowserWindow | null = null;
 let practiceRuns = 0;
 let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+/** Pictures that arrived or changed, by account, told to the windows together a moment later. */
+const pictureNews = new Map<string, Set<string>>();
+let pictureTimer: ReturnType<typeof setTimeout> | null = null;
 let holdPromptUntil = 0;
 let started = false;
 
 /** Lets live mode post to the made-up practice group. For tests. */
 const PRACTICE_SENDING = env['DIBS_ALLOW_LIVE_PRACTICE'] === '1';
 /**
- * Whether a linked WhatsApp account may post at all. Off unless the app is
- * started with DIBS_WHATSAPP_SEND=1: until then a real account only reads.
+ * Whether a linked WhatsApp account may be put into live mode at all. Each
+ * account still starts in practice and is switched to live by hand in
+ * Settings. Starting the app with DIBS_WHATSAPP_SEND=0 takes the choice away,
+ * so every real account only reads.
  */
-const WHATSAPP_SENDING = env['DIBS_WHATSAPP_SEND'] === '1';
+const WHATSAPP_SENDING = env['DIBS_WHATSAPP_SEND'] !== '0';
 
 /**
  * Practice accounts recognise the demo photos from labels, without calling
@@ -198,44 +212,83 @@ function practice(): NonNullable<typeof practiceVision> {
 }
 
 /**
- * WhatsApp accounts have their photos looked at by the service chosen in
- * Settings, with the key saved for it. One classifier for all of them, so the
- * daily limit and the cache are shared.
+ * WhatsApp accounts have their photos looked at by the services that have a
+ * key, in the order set in Settings: the first is asked, and the next one if
+ * it fails. One classifier for all accounts, so the daily limit and the cache
+ * are shared.
  */
-let service: { id: string; provider: VisionProvider } | null = null;
-let whatsappVision: { provider: VisionProvider; classifier: Classifier } | null = null;
+const providers = new Map<string, VisionProvider>();
+/** What went wrong the last time each service was asked, until it next answers. Shown in Settings and on the feed. */
+const failing: Partial<Record<VisionService, string>> = {};
+let whatsappVision: { provider: VisionProvider; chain: ChainVisionProvider; classifier: Classifier } | null = null;
 
-const serviceId = () => `${shared.vision.service}:${chosenModel(shared.vision)}`;
+function chainLinks(): ChainLink[] {
+  const keyed = shared.vision.order.filter((id) => existsSync(keyFile(id)));
+  return keyed.map((id, at) => {
+    const model = shared.vision.models[id];
+    // Only the last one in line is worth a second try. The others have a backup waiting.
+    const retry = at === keyed.length - 1;
+    return {
+      service: id,
+      model,
+      open: async () => {
+        const cacheKey = `${id}:${model}:${retry}`;
+        let provider = providers.get(cacheKey);
+        if (!provider) {
+          let apiKey: string;
+          try {
+            apiKey = await readKey(id);
+          } catch {
+            throw new VisionServiceError('key');
+          }
+          provider = createVisionProvider({ service: id, model, apiKey, retry });
+          providers.set(cacheKey, provider);
+        }
+        return provider;
+      },
+    };
+  });
+}
 
-async function serviceProvider(): Promise<VisionProvider> {
-  const id = serviceId();
-  if (service?.id === id) return service.provider;
-  const chosen = shared.vision.service;
-  if (!existsSync(keyFile(chosen))) throw new Error(`no ${VISION_CATALOGUE[chosen].name} API key is saved. Add one in Settings.`);
-  const provider = createVisionProvider({ service: chosen, model: chosenModel(shared.vision), apiKey: await readKey(chosen) });
-  service = { id, provider };
-  return provider;
+/** A key or a choice changed, so nothing known about the services still holds. */
+function forgetServices(): void {
+  providers.clear();
+  for (const id of VISION_SERVICES) delete failing[id];
+  whatsappVision?.chain.reset();
 }
 
 function realVision(): NonNullable<typeof whatsappVision> {
   if (!whatsappVision) {
+    const chain = new ChainVisionProvider({
+      links: chainLinks,
+      onResult: (link, error) => {
+        const before = failing[link.service];
+        if (error) failing[link.service] = keyCheckText(error, link.service, link.model);
+        else delete failing[link.service];
+        if (failing[link.service] !== before) scheduleBroadcast();
+      },
+    });
     const provider: VisionProvider = {
       get id() {
-        return serviceId();
+        return chain.id;
       },
       async classify(request) {
-        const chosen = shared.vision.service;
-        const model = chosenModel(shared.vision);
         try {
-          return await (await serviceProvider()).classify(request);
+          return await chain.classify(request);
         } catch (error) {
           // Said in words that fit after "Could not check this photo:".
-          if (error instanceof VisionServiceError) throw new Error(checkFailureText(error, chosen, model));
-          throw error instanceof Error ? error : new Error(String(error));
+          if (error instanceof NoServiceError) throw new Error('no API key is saved. Add one in Settings.');
+          if (!(error instanceof AllFailedError)) throw error instanceof Error ? error : new Error(String(error));
+          const { link, error: cause } = error.first;
+          if (cause instanceof VisionServiceError) {
+            const also = error.tried > 1 ? ' The backup was tried too and did not answer.' : '';
+            throw new Error(checkFailureText(cause, link.service, link.model) + also);
+          }
+          throw cause instanceof Error ? cause : new Error(String(cause));
         }
       },
     };
-    whatsappVision = { provider, classifier: new Classifier({ provider, maxChecksPerDay: () => shared.vision.maxChecksPerDay }) };
+    whatsappVision = { provider, chain, classifier: new Classifier({ provider, maxChecksPerDay: () => shared.vision.maxChecksPerDay }) };
   }
   return whatsappVision;
 }
@@ -299,6 +352,10 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
     if (!canSend) settings.mode = 'practice';
     const media = new MemoryMedia();
     const audit = new FileAuditLog(join(dir, 'activity.jsonl'));
+    const peopleFile = join(dir, 'people.json');
+    const people = readJson(peopleFile, (raw) => PeopleFileSchema.parse(raw), emptyPeople);
+    // A practice account has a made-up address book, so searching it can be tried.
+    if (demo) people.contacts = DEMO_CONTACTS;
 
     const mock = demo ? new MockTransport({ groups: demo.groups }) : null;
     const whatsapp = mock
@@ -307,12 +364,23 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
           open: () => openSocket(join(dir, 'auth')),
           // Nothing is read from a group, and no photo leaves it, until it is switched on.
           wants: (groupId) => opened.settings.groups[groupId]?.watching === true,
-          sending: WHATSAPP_SENDING,
-          onGroups: (groups) => adoptGroups(opened, groups),
+          // The connection itself refuses to post while the account is in practice.
+          sending: () => WHATSAPP_SENDING && opened.settings.mode === 'live',
+          onGroups: (groups) => {
+            adoptGroups(opened, groups);
+            // The groups arrive once WhatsApp has connected, so pictures that were waiting can be asked for.
+            opened.pictures.resume();
+          },
           onLoggedOut: () => {
             opened.problem = UNLINKED;
             scheduleBroadcast();
           },
+          // The address book arrives whole the first time and as changes after that.
+          onContacts: (found) => {
+            opened.people.contacts = addContacts(opened.people.contacts, found);
+            savePeopleSoon(opened);
+          },
+          hasContacts: () => opened.people.contacts.length > 0,
         });
     const transport: Transport = mock ?? whatsapp!;
     const { provider, classifier } = mock ? practice() : realVision();
@@ -331,6 +399,10 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
       whatsapp,
       practiceRunning: false,
       problem: null,
+      people,
+      peopleFile,
+      peopleSaving: null,
+      pictures: openPictures(account.id, whatsapp ? join(dir, 'pictures') : null, whatsapp),
       dibs: createDibs({
         transport,
         vision: provider,
@@ -360,6 +432,81 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
     opening.delete(account.id);
   }
 }
+
+/**
+ * An account's profile pictures. A WhatsApp account keeps them in its folder
+ * and asks WhatsApp for one the first time it is shown. A practice account's
+ * are drawn on the spot and kept in memory.
+ */
+function openPictures(accountId: string, dir: string | null, whatsapp: BaileysTransport | null): PictureStore {
+  const split = (key: string): [PictureKind, string] => [key.startsWith('g:') ? 'group' : 'user', key.slice(2)];
+  const changed = (key: string) => {
+    pictureNews.set(accountId, (pictureNews.get(accountId) ?? new Set()).add(key));
+    pictureTimer ??= setTimeout(() => {
+      pictureTimer = null;
+      for (const [id, keys] of pictureNews) {
+        for (const window of [mainWindow, promptWindow]) if (window && !window.isDestroyed()) window.webContents.send('pictures', id, [...keys]);
+      }
+      pictureNews.clear();
+    }, 150);
+  };
+  if (!dir || !whatsapp) {
+    const drawn = new Map<string, Uint8Array>();
+    return new PictureStore({
+      index: {},
+      saveIndex: () => {},
+      read: (key) => drawn.get(key) ?? null,
+      write: (key, bytes) => void drawn.set(key, bytes),
+      remove: (key) => void drawn.delete(key),
+      fetch: async (key) => demoPicture(...split(key)),
+      ready: () => true,
+      onChange: changed,
+      gapMs: 0,
+    });
+  }
+  mkdirSync(dir, { recursive: true });
+  const indexFile = join(dir, 'index.json');
+  const fileOf = (key: string) => join(dir, `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.jpg`);
+  return new PictureStore({
+    index: readJson<PictureIndex>(indexFile, (raw) => PictureIndexSchema.parse(raw), () => ({})),
+    saveIndex: (index) => {
+      if (sessions.has(accountId)) writeJson(indexFile, index);
+    },
+    read: (key) => {
+      try {
+        return readFileSync(fileOf(key));
+      } catch {
+        return null;
+      }
+    },
+    write: (key, bytes) => {
+      if (sessions.has(accountId)) writeFileSync(fileOf(key), bytes);
+    },
+    remove: (key) => rmSync(fileOf(key), { force: true }),
+    fetch: (key) => whatsapp.picture(...split(key)),
+    ready: () => sessions.has(accountId) && whatsapp.connected,
+    onChange: changed,
+  });
+}
+
+/** Whether a window may be shown this picture: only the account's own groups, its people, and itself. */
+function pictureAllowed(target: Session, kind: PictureKind, id: string): boolean {
+  if (kind === 'group') return target.groups.some((group) => group.id === id);
+  return target.account.phone === id || target.people.contacts.some((person) => person.phone === id) || shared.friends.some((friend) => friend.phone === id);
+}
+
+/** Contacts arrive in bursts, so they are written once things go quiet. Made-up contacts are never written. */
+function savePeopleSoon(target: Session): void {
+  if (target.peopleSaving) clearTimeout(target.peopleSaving);
+  target.peopleSaving = setTimeout(() => {
+    target.peopleSaving = null;
+    if (!sessions.has(target.account.id)) return;
+    writeJson(target.peopleFile, { contacts: target.practice ? [] : target.people.contacts, recent: target.people.recent });
+  }, 400);
+}
+
+/** Everyone the account can forward to: its contacts and the people added by hand in Settings. */
+const peopleOf = (target: Session): Person[] => everyone(shared.friends, target.people.contacts);
 
 /** Takes the account's list of groups and gives any new one its default settings. */
 function adoptGroups(target: Session, groups: GroupInfo[]): void {
@@ -492,6 +639,7 @@ function state(): AppState {
     settings: shared,
     vision: {
       keys: Object.fromEntries(VISION_SERVICES.map((id) => [id, existsSync(keyFile(id))])) as Record<VisionService, boolean>,
+      failing: { ...failing },
       checksToday: (practised?.checksToday ?? 0) + (real?.checksToday ?? 0),
       spentUsd: real?.spentUsd ?? 0,
     },
@@ -552,6 +700,7 @@ async function start(): Promise<void> {
     const target = linked(accountId);
     sessions.delete(target.account.id);
     clearInterval(target.ticker);
+    target.pictures.stop();
     target.audit.close();
     // Take the device off the phone's list too, where WhatsApp can be reached. Not worth hanging on.
     if (target.whatsapp) await Promise.race([target.whatsapp.unlink(), new Promise((resolve) => setTimeout(resolve, 4000))]);
@@ -610,6 +759,45 @@ async function start(): Promise<void> {
     linked(accountId).dibs.userDeclines(String(promptId));
     scheduleBroadcast();
   });
+  // Names and numbers stay out of the state the windows are sent all day. A window asks when the person opens the search.
+  handle('people:list', (accountId: string): PeopleList => {
+    const session = linked(accountId);
+    const people = peopleOf(session);
+    return { people, recent: recentPeople(people, session.people.recent) };
+  });
+  // The one way a photo is forwarded: the person chose who gets it. A window can only name people
+  // from the account's contacts or the list in Settings, so a photo cannot be sent to a number from nowhere.
+  handle('item:forward', async (accountId: string, itemId: string, phones: string[]): Promise<ForwardOutcome[]> => {
+    const session = linked(accountId);
+    const asked = [...new Set((Array.isArray(phones) ? phones : []).map(String))];
+    const refused = (message: string): ForwardOutcome => ({ kind: 'refused', at: Date.now(), message });
+    if (asked.length > MAX_PICKED) return asked.map(() => refused(`A photo can go to ${MAX_PICKED} people at a time.`));
+    const known = new Map(peopleOf(session).map((person) => [person.phone, person]));
+    const chosen = asked.flatMap((phone) => known.get(phone) ?? []);
+    const sent = await session.dibs.userForwards(String(itemId), chosen);
+    const outcomes = asked.map((phone) => {
+      const at = chosen.findIndex((person) => person.phone === phone);
+      return at < 0 ? refused('That person is no longer in your contacts.') : sent[at]!;
+    });
+    const reached = chosen.filter((_, at) => sent[at]!.kind === 'forwarded' || sent[at]!.kind === 'practice').map((person) => person.phone);
+    if (reached.length > 0) {
+      session.people.recent = noteRecent(session.people.recent, reached);
+      savePeopleSoon(session);
+    }
+    if (reached.length > 0 && reached.length < asked.length) {
+      // The question has closed, so keep the card up long enough to read who it did not reach.
+      holdPromptUntil = Date.now() + 6000;
+      setTimeout(scheduleBroadcast, 6100);
+    }
+    scheduleBroadcast();
+    return outcomes;
+  });
+  // The card says how big it is once its photo has loaded, and the window follows.
+  handle('prompt:size', (promptId: string, width: number, height: number) => {
+    const whole = (value: unknown, low: number, high: number) => Math.min(high, Math.max(low, Math.round(Number(value)) || low));
+    cardSize = { promptId: String(promptId), width: whole(width, CARD.minWidth, CARD.width), height: whole(height, 120, 1400) };
+    syncPromptWindow(state());
+  });
   handle('prompt:ask', (accountId: string, itemId: string): SaveResult => {
     const result = linked(accountId).dibs.userAsks(String(itemId));
     scheduleBroadcast();
@@ -628,7 +816,10 @@ async function start(): Promise<void> {
   handle('settings:save', (next: unknown): SaveResult => {
     const parsed = SharedSettingsSchema.safeParse(next);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'That could not be saved.' };
+    const services = (vision: SharedSettings['vision']) => JSON.stringify([vision.order, vision.models]);
+    const servicesChanged = services(parsed.data.vision) !== services(shared.vision);
     shared = parsed.data;
+    if (servicesChanged) forgetServices();
     writeJson(settingsFile(), shared);
     applyAppearance();
     scheduleBroadcast();
@@ -657,7 +848,7 @@ async function start(): Promise<void> {
       return { ok: false, error: 'This computer has no secure storage available, so the key was not saved.' };
     }
     writeFileSync(keyFile(chosen), await safeStorage.encryptStringAsync(trimmed), { mode: 0o600 });
-    service = null;
+    forgetServices();
     scheduleBroadcast();
     return { ok: true };
   });
@@ -665,7 +856,7 @@ async function start(): Promise<void> {
   handle('key:clear', (chosen: VisionService) => {
     if (!isVisionService(chosen)) return;
     rmSync(keyFile(chosen), { force: true });
-    service = null;
+    forgetServices();
     scheduleBroadcast();
   });
 
@@ -730,7 +921,18 @@ async function start(): Promise<void> {
 
   // A photo is served only while an account that received it is still linked.
   protocol.handle('dibs-media', (request) => {
-    const id = new URL(request.url).pathname.slice(1);
+    const url = new URL(request.url);
+    if (url.hostname === 'pic') {
+      // A profile picture: dibs-media://pic/<account>/<group or user>/<id>. Asking is what gets one fetched.
+      const [accountId, kind, id] = url.pathname.slice(1).split('/').map(decodeURIComponent);
+      const session = sessions.get(accountId ?? '');
+      const picture = session && (kind === 'group' || kind === 'user') && id && pictureAllowed(session, kind, id) ? session.pictures.get(pictureKey(kind, id)) : null;
+      if (!picture) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+      return new Response(Buffer.from(picture), {
+        headers: { 'content-type': picture[0] === 0x3c ? 'image/svg+xml' : 'image/jpeg', 'cache-control': 'no-store' },
+      });
+    }
+    const id = url.pathname.slice(1);
     let image: ItemImage | undefined;
     for (const session of sessions.values()) {
       image = session.media.get(id);
@@ -808,39 +1010,16 @@ function showMainWindow(): void {
   load(mainWindow, 'index');
 }
 
-const PROMPT_SIZE = { width: 360, height: 608 };
-/** Height the card gives the photo: square by default, taller for a phone photo, shorter for a wide one. */
-const PHOTO_HEIGHT = { min: 270, square: 360, max: 480 };
-const photoHeights = new Map<string, number>();
-
-function photoHeight(asking: Asking): number {
-  const { imageId } = asking.item;
-  const known = photoHeights.get(imageId);
-  if (known !== undefined) return known;
-  const image = sessions.get(asking.account.account.id)?.media.get(imageId);
-  if (!image) return PHOTO_HEIGHT.square;
-  const { width, height } = nativeImage.createFromBuffer(Buffer.from(image.bytes)).getSize();
-  const fitted = width > 0 && height > 0 ? Math.round((PROMPT_SIZE.width * height) / width) : PHOTO_HEIGHT.square;
-  const result = Math.min(PHOTO_HEIGHT.max, Math.max(PHOTO_HEIGHT.min, fitted));
-  if (photoHeights.size > 200) photoHeights.clear();
-  photoHeights.set(imageId, result);
-  return result;
-}
-
-/**
- * The card is as tall as its photo needs, and grows to list the figures when a
- * photo holds several and to name the account when there is a choice.
- */
-function promptHeight(snapshot: AppState, asking: Asking): number {
-  const figures = asking.item.figures.length;
-  const list = figures > 1 ? 8 + Math.min(figures, 5) * 29 : 0;
-  const rest = PROMPT_SIZE.height - PHOTO_HEIGHT.square;
-  return rest + photoHeight(asking) + list + (snapshot.accounts.length > 1 ? 22 : 0);
-}
+/** The card at its widest and narrowest, and the size it gets if it never says what it needs. */
+const CARD = { width: 360, minWidth: 240, height: 520, margin: 20 };
+/** What the card last said it needs, and for which question. */
+let cardSize: { promptId: string; width: number; height: number } | null = null;
+let cardWaiting: { promptId: string; since: number } | null = null;
 
 function createPromptWindow(): void {
   promptWindow = new BrowserWindow({
-    ...PROMPT_SIZE,
+    width: CARD.width,
+    height: CARD.height,
     show: false,
     frame: false,
     resizable: false,
@@ -851,7 +1030,8 @@ function createPromptWindow(): void {
     alwaysOnTop: true,
     title: 'Dibs prompt',
     backgroundColor: backgroundColor(),
-    webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false },
+    // The card works out its size while it is still hidden, so it must not be slowed down there.
+    webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   promptWindow.setAlwaysOnTop(true, 'floating');
   promptWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -865,24 +1045,41 @@ function createPromptWindow(): void {
   load(promptWindow, 'prompt');
 }
 
+/**
+ * Shows the card for the oldest open question, in the bottom-right corner.
+ * The card measures itself: as wide and as tall as its photo and words need,
+ * so there is never an empty band beside the photo.
+ */
 function syncPromptWindow(snapshot: AppState): void {
   if (!promptWindow || promptWindow.isDestroyed()) return;
   const asking = nextAsking(snapshot);
   if (!asking) {
+    cardWaiting = null;
     if (promptWindow.isVisible() && Date.now() >= holdPromptUntil) promptWindow.hide();
     return;
   }
-  // Kept in the bottom-right corner, growing upwards.
+  const measured = cardSize?.promptId === asking.prompt.id ? cardSize : null;
+  if (!measured) {
+    // A card that is up keeps its size until the new one is known. A hidden card waits a moment
+    // for its photo, and then appears anyway.
+    if (promptWindow.isVisible()) return;
+    if (cardWaiting?.promptId !== asking.prompt.id) {
+      cardWaiting = { promptId: asking.prompt.id, since: Date.now() };
+      setTimeout(() => syncPromptWindow(state()), 450);
+    }
+    if (Date.now() - cardWaiting.since < 400) return;
+  }
+  const size = measured ?? CARD;
   const area = screen.getPrimaryDisplay().workArea;
-  const height = Math.min(promptHeight(snapshot, asking), area.height - 40);
+  const height = Math.min(size.height, area.height - 2 * CARD.margin);
   const bounds = {
-    x: area.x + area.width - PROMPT_SIZE.width - 20,
-    y: area.y + area.height - height - 20,
-    width: PROMPT_SIZE.width,
+    x: area.x + area.width - size.width - CARD.margin,
+    y: area.y + area.height - height - CARD.margin,
+    width: size.width,
     height,
   };
   const current = promptWindow.getBounds();
-  if (current.height !== height || !promptWindow.isVisible()) promptWindow.setBounds(bounds);
+  if (current.width !== bounds.width || current.height !== bounds.height || !promptWindow.isVisible()) promptWindow.setBounds(bounds);
   // Shown without taking focus, so it never swallows what the person is typing.
   if (!promptWindow.isVisible()) promptWindow.showInactive();
 }

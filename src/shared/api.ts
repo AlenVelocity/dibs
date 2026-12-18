@@ -2,7 +2,8 @@ import type { EngineSnapshot } from '../core/engine.ts';
 import type { Profile } from '../core/interests.ts';
 import type { AccountSettings, SharedSettings } from '../core/settings.ts';
 import type { VisionService } from '../core/vision/models.ts';
-import type { AuditEntry, ClaimOutcome, GroupInfo, ItemView, PromptView } from '../core/types.ts';
+import type { Person } from '../core/people.ts';
+import type { AuditEntry, ClaimOutcome, ForwardOutcome, GroupInfo, ItemView, PromptView } from '../core/types.ts';
 
 /** A WhatsApp account linked inside Dibs, or a practice stand-in for one. */
 export interface AccountInfo {
@@ -54,7 +55,13 @@ export interface AppState {
   profile: Profile;
   settings: SharedSettings;
   /** Which services have a key saved, and what today's checks came to. */
-  vision: { keys: Record<VisionService, boolean>; checksToday: number; spentUsd: number };
+  vision: {
+    keys: Record<VisionService, boolean>;
+    /** What went wrong the last time a service was asked, for the ones that are not answering. */
+    failing: Partial<Record<VisionService, string>>;
+    checksToday: number;
+    spentUsd: number;
+  };
 }
 
 /** The question on the card right now, and how many more are behind it. */
@@ -83,6 +90,12 @@ export function nextAsking(state: AppState): Asking | null {
   return item ? { account, prompt, item, waiting: open - 1 } : null;
 }
 
+/** Who can be chosen when forwarding: everyone by name, and the people forwarded to lately, latest first. */
+export interface PeopleList {
+  people: Person[];
+  recent: Person[];
+}
+
 export type SaveResult = { ok: true } | { ok: false; error: string };
 export type KeyTestResult = { ok: true; model: string } | { ok: false; error: string };
 
@@ -101,6 +114,17 @@ export interface DibsApi {
   /** Sends `text` as the reply to the prompt's item. Only called from a click or Enter in the reply box. */
   approve(accountId: string, promptId: string, text: string): Promise<ClaimOutcome>;
   decline(accountId: string, promptId: string): Promise<void>;
+  /** Everyone the account can forward a photo to. Asked for when the search opens, not kept in the state. */
+  people(accountId: string): Promise<PeopleList>;
+  /**
+   * Forwards a photo to the people chosen, named by their numbers. Only called
+   * from the person's own press on the forward button. One answer per person, in order.
+   */
+  forward(accountId: string, itemId: string, phones: string[]): Promise<ForwardOutcome[]>;
+  /** Called when profile pictures of an account have arrived or changed, with which ones, so those on screen are looked at again. */
+  onPictures(listener: (accountId: string, keys: string[]) => void): () => void;
+  /** The card tells the main process how big it is, so the window fits it. */
+  cardSize(promptId: string, width: number, height: number): Promise<void>;
   /** Opens a reply box for a photo in the feed. Sends nothing. */
   ask(accountId: string, itemId: string): Promise<SaveResult>;
   saveProfile(profile: Profile): Promise<SaveResult>;
@@ -118,3 +142,14 @@ export interface DibsApi {
 }
 
 export const mediaUrl = (imageId: string): string => `dibs-media://img/${imageId}`;
+
+/** Which profile picture: a group's, by its id, or a person's, by their number. */
+export interface PictureOf {
+  accountId: string;
+  kind: 'group' | 'user';
+  id: string;
+}
+
+/** Where a profile picture is served from. `version` changes when new pictures have arrived, so it is asked for again. */
+export const pictureUrl = (of: PictureOf, version: number): string =>
+  `dibs-media://pic/${encodeURIComponent(of.accountId)}/${of.kind}/${encodeURIComponent(of.id)}?v=${version}`;

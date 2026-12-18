@@ -9,6 +9,11 @@ const api: DibsApi = {
     ipcRenderer.on('state', handler);
     return () => ipcRenderer.removeListener('state', handler);
   },
+  onPictures: (listener) => {
+    const handler = (_event: unknown, accountId: string, keys: string[]) => listener(accountId, keys);
+    ipcRenderer.on('pictures', handler);
+    return () => ipcRenderer.removeListener('pictures', handler);
+  },
   linkAccount: (accountId) => ipcRenderer.invoke('account:link', accountId),
   startLink: () => ipcRenderer.invoke('link:start'),
   cancelLink: () => ipcRenderer.invoke('link:cancel'),
@@ -18,6 +23,9 @@ const api: DibsApi = {
   approve: (accountId, promptId, text) => ipcRenderer.invoke('prompt:approve', accountId, promptId, text),
   decline: (accountId, promptId) => ipcRenderer.invoke('prompt:decline', accountId, promptId),
   ask: (accountId, itemId) => ipcRenderer.invoke('prompt:ask', accountId, itemId),
+  people: (accountId) => ipcRenderer.invoke('people:list', accountId),
+  forward: (accountId, itemId, phones) => ipcRenderer.invoke('item:forward', accountId, itemId, phones),
+  cardSize: (promptId, width, height) => ipcRenderer.invoke('prompt:size', promptId, width, height),
   saveProfile: (profile) => ipcRenderer.invoke('profile:save', profile),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   saveAccountSettings: (accountId, settings) => ipcRenderer.invoke('account:save-settings', accountId, settings),

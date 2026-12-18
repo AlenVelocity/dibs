@@ -16,6 +16,9 @@ function setup() {
         sent.push({ ref: to, text });
         return { messageId: 'sent-1' };
       },
+      forwardMessage: async () => {
+        throw new Error('ClaimService never forwards.');
+      },
     },
     context: {
       mode: () => 'live',

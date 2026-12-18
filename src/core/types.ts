@@ -103,6 +103,27 @@ export type ClaimOutcome =
   | { kind: 'failed'; at: number; message: string }
   | { kind: 'refused'; at: number; reason: RefusalReason };
 
+/** Someone a photo can be forwarded to. `phone` is digits only, country code first. */
+export interface Recipient {
+  name: string;
+  phone: string;
+}
+
+export type ForwardOutcome =
+  | { kind: 'forwarded'; at: number; to: string }
+  | { kind: 'practice'; at: number; to: string }
+  | { kind: 'failed'; at: number; to: string; message: string }
+  | { kind: 'refused'; at: number; message: string };
+
+/** One time a photo went to a friend, or would have in practice. */
+export interface ForwardNote {
+  to: string;
+  /** Their number, digits only. Two people can share a name. */
+  phone: string;
+  at: number;
+  practice: boolean;
+}
+
 export type RefusalReason =
   | 'prompt-not-open'
   | 'prompt-expired'
@@ -156,6 +177,8 @@ export interface ItemView {
   missed: boolean;
   promptState: PromptState | null;
   claim: ClaimOutcome | null;
+  /** The friends this photo was forwarded to. */
+  forwards: ForwardNote[];
 }
 
 export interface PromptView {
@@ -178,7 +201,10 @@ export type AuditType =
   | 'sent'
   | 'practice-claim'
   | 'send-failed'
-  | 'refused';
+  | 'refused'
+  | 'forwarded'
+  | 'practice-forward'
+  | 'forward-failed';
 
 export interface AuditEntry {
   at: number;

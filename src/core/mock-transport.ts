@@ -1,4 +1,4 @@
-import type { Transport } from './transport.ts';
+import { NotSentError, type Transport } from './transport.ts';
 import { refKey, type GroupInfo, type ItemImage, type MessageRef, type TransportEvent } from './types.ts';
 
 /** One step of a recorded or made-up sale, timed from the start of the replay. */
@@ -28,6 +28,13 @@ export interface SentReply {
   messageId: string;
 }
 
+export interface SentForward {
+  ref: MessageRef;
+  phone: string;
+  at: number;
+  messageId: string;
+}
+
 export interface MockTransportOptions {
   groups: GroupInfo[];
   now?: () => number;
@@ -42,13 +49,14 @@ export interface MockTransportOptions {
 export class MockTransport implements Transport {
   readonly kind = 'mock' as const;
   readonly sent: SentReply[] = [];
+  readonly forwarded: SentForward[] = [];
   private readonly groups: GroupInfo[];
   private readonly now: () => number;
   private readonly echo: boolean;
   private readonly listeners = new Set<(event: TransportEvent) => void>();
   private readonly quotable = new Set<string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
-  private nextSendError: string | null = null;
+  private nextSendError: { message: string; certain: boolean } | null = null;
 
   constructor(options: MockTransportOptions) {
     this.groups = options.groups;
@@ -80,9 +88,9 @@ export class MockTransport implements Transport {
 
   async sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }> {
     if (this.nextSendError) {
-      const message = this.nextSendError;
+      const { message, certain } = this.nextSendError;
       this.nextSendError = null;
-      throw new Error(message);
+      throw certain ? new NotSentError(message) : new Error(message);
     }
     if (!this.canQuote(ref)) throw new Error('The original message is not available to quote.');
     const reply: SentReply = { ref: { ...ref }, text, at: this.now(), messageId: `mock-sent-${this.sent.length + 1}` };
@@ -101,8 +109,21 @@ export class MockTransport implements Transport {
     return { messageId: reply.messageId };
   }
 
-  failNextSend(message: string): void {
-    this.nextSendError = message;
+  async forwardMessage(ref: MessageRef, phone: string): Promise<{ messageId: string }> {
+    if (this.nextSendError) {
+      const { message, certain } = this.nextSendError;
+      this.nextSendError = null;
+      throw certain ? new NotSentError(message) : new Error(message);
+    }
+    if (!this.canQuote(ref)) throw new NotSentError('The original message is not available to forward.');
+    const forward: SentForward = { ref: { ...ref }, phone, at: this.now(), messageId: `mock-forward-${this.forwarded.length + 1}` };
+    this.forwarded.push(forward);
+    return { messageId: forward.messageId };
+  }
+
+  /** Makes the next send fail. `certain` means it fails before anything leaves. */
+  failNextSend(message: string, certain = false): void {
+    this.nextSendError = { message, certain };
   }
 
   emit(event: TransportEvent): void {

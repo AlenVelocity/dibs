@@ -19,6 +19,8 @@ export interface GeminiVisionOptions {
   model: string;
   fetch?: Fetch;
   timeoutMs?: number;
+  /** False gives up after one try. */
+  retry?: boolean;
 }
 
 interface GenerateReply {
@@ -47,6 +49,7 @@ export class GeminiVisionProvider implements VisionProvider {
       // In a header, so the key never appears in an address.
       headers: { 'x-goog-api-key': apiKey },
       timeoutMs: this.options.timeoutMs ?? 30_000,
+      retry: this.options.retry,
       body: {
         systemInstruction: { parts: [{ text: buildSystemPrompt(request.profile) }] },
         contents: [

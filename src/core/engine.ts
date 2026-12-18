@@ -16,6 +16,7 @@ import {
   type MessageRef,
   type PromptView,
   type TransportEvent,
+  type ForwardNote,
 } from './types.ts';
 import { describeVerdict, type VisionVerdict } from './vision/provider.ts';
 
@@ -172,6 +173,14 @@ export class Engine {
     if (expired.length > 0) this.changed();
   }
 
+  /** The photo went to a friend, or would have in practice. */
+  noteForward(itemId: string, forward: ForwardNote): void {
+    const item = this.items.get(itemId);
+    if (!item) return;
+    item.forwards = [...item.forwards, forward];
+    this.changed();
+  }
+
   noteDeclined(prompt: PromptView): void {
     this.setPromptState(prompt.itemId, 'declined');
     this.changed();
@@ -264,6 +273,7 @@ export class Engine {
       missed: false,
       promptState: null,
       claim: null,
+      forwards: [],
     };
     this.items.set(id, item);
     this.trim();

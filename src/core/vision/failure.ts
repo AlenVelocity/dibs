@@ -9,6 +9,8 @@ export function checkFailureText(error: VisionServiceError, service: VisionServi
   switch (error.kind) {
     case 'key':
       return `the ${name} API key was not accepted. Check it in Settings.`;
+    case 'credit':
+      return `the ${name} account is out of credit.`;
     case 'model':
       return `the ${name} key cannot use ${modelName(model)}. Pick another model in Settings.`;
     case 'busy':
@@ -26,6 +28,8 @@ export function keyCheckText(error: VisionServiceError, service: VisionService, 
   switch (error.kind) {
     case 'key':
       return 'That key was not accepted.';
+    case 'credit':
+      return `This ${name} account is out of credit.`;
     case 'model':
       return `This key cannot use ${modelName(model)}.`;
     case 'busy':

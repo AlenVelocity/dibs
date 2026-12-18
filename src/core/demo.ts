@@ -1,4 +1,5 @@
 import type { ScenarioStep } from './mock-transport.ts';
+import type { Person } from './people.ts';
 import type { GroupInfo, ItemImage } from './types.ts';
 import type { StubScene, StubTruth } from './vision/stub.ts';
 
@@ -303,6 +304,35 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
 ];
 
 export const DEMO_GROUPS: GroupInfo[] = DEMO_ACCOUNTS[0]!.groups;
+
+const GIVEN = ['Aarav', 'Bea', 'Chidi', 'Dana', 'Emre', 'Farah', 'Gus', 'Hana', 'Ines', 'José', 'Kofi', 'Lena', 'Mateo', 'Noor', 'Omar', 'Priya', 'Quinn', 'Ravi', 'Sam', 'Tess'];
+const FAMILY = ['Abara', 'Brandt', 'Castillo', 'Dlamini', 'Eriksen', 'Fontaine', 'Gupta', 'Haddad', 'Ito', 'Jansen', 'Kaya', 'Lindqvist', 'Moreau', 'Nakata', 'Okafor'];
+
+/**
+ * A practice account's address book: 300 made-up people, the size of a real
+ * one, so searching can be tried. The numbers are from the range kept for
+ * fiction (555-01xx) and reach nobody.
+ */
+export const DEMO_CONTACTS: Person[] = GIVEN.flatMap((given, g) =>
+  FAMILY.map((family, f) => ({ name: `${given} ${family}`, phone: `1${202 + f}55501${String(g).padStart(2, '0')}` })),
+);
+
+/**
+ * A practice account's profile pictures, so they can be seen without a real
+ * account: a brick for a group, a minifigure head for a person. One person in
+ * three has none, as in a real address book.
+ */
+export function demoPicture(kind: 'group' | 'user', id: string): Uint8Array | null {
+  let hash = 0;
+  for (const letter of id) hash = (hash * 31 + letter.codePointAt(0)!) % 9973;
+  if (kind === 'user' && hash % 3 === 0) return null;
+  const hue = (hash * 47) % 360;
+  const art =
+    kind === 'group'
+      ? `<rect x="22" y="38" width="52" height="34" rx="4" fill="hsl(${hue} 55% 42%)"/><rect x="28" y="28" width="16" height="12" rx="3" fill="hsl(${hue} 55% 42%)"/><rect x="52" y="28" width="16" height="12" rx="3" fill="hsl(${hue} 55% 42%)"/>`
+      : `<rect x="40" y="20" width="16" height="10" rx="3" fill="${SKIN}"/><rect x="26" y="28" width="44" height="40" rx="10" fill="${SKIN}"/><circle cx="40" cy="45" r="3" fill="#1d2328"/><circle cx="56" cy="45" r="3" fill="#1d2328"/><path d="M38 55 Q48 63 58 55" fill="none" stroke="#1d2328" stroke-width="3" stroke-linecap="round"/><rect x="18" y="72" width="60" height="24" rx="8" fill="hsl(${hue} 45% 38%)"/>`;
+  return new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect width="96" height="96" fill="hsl(${hue} 42% 80%)"/>${art}</svg>`);
+}
 
 export function demoImages(): Map<string, ItemImage> {
   const encoder = new TextEncoder();

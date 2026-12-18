@@ -1,5 +1,6 @@
 import type { proto, WAMessage, WAMessageKey } from 'baileys';
-import type { Transport } from '../core/transport.ts';
+import type { Person } from '../core/people.ts';
+import { NotSentError, type Transport } from '../core/transport.ts';
 import { refKey, type ConnectionState, type GroupInfo, type MessageRef, type TransportEvent } from '../core/types.ts';
 
 /** The events this transport listens to, in the shape Baileys delivers them. */
@@ -10,6 +11,16 @@ export interface WaEvents {
   'messages.delete': { keys: WAMessageKey[] } | { jid: string; all: true };
   'groups.upsert': unknown;
   'groups.update': unknown;
+  'contacts.upsert': WaContact[];
+}
+
+/** A saved contact, as WhatsApp's address book sync reports one. */
+export interface WaContact {
+  /** Their address: a phone address, or a hidden id with the phone address beside it. */
+  id: string;
+  /** The name they are saved under on the phone. */
+  name?: string;
+  phoneNumber?: string;
 }
 
 /** The few things this transport needs from a Baileys socket. Tests pass a fake. */
@@ -24,6 +35,21 @@ export interface WaSocket {
   listGroups(): Promise<GroupInfo[]>;
   download(message: WAMessage): Promise<Uint8Array>;
   sendQuoted(groupId: string, text: string, quoted: WAMessage): Promise<string | null>;
+  /** The WhatsApp address for a phone number, or null if nobody on WhatsApp has it. */
+  findUser(phone: string): Promise<string | null>;
+  forwardTo(address: string, message: WAMessage): Promise<string | null>;
+  /**
+   * Asks WhatsApp for the account's saved contacts. They arrive as
+   * 'contacts.upsert': only what changed since last time, or with `all` the
+   * whole address book again.
+   */
+  syncContacts(all: boolean): Promise<void>;
+  /**
+   * The small profile picture of a group or a person, by address. Null when
+   * there is none. Rejects, with WhatsApp's status code where there is one,
+   * when it is not shown to this account or could not be fetched.
+   */
+  picture(address: string): Promise<Uint8Array | null>;
 }
 
 export interface BaileysTransportOptions {
@@ -31,12 +57,23 @@ export interface BaileysTransportOptions {
   open: () => Promise<WaSocket>;
   /** Only groups this returns true for are read at all. Photos from the rest are never downloaded. */
   wants: (groupId: string) => boolean;
-  /** False keeps the connection read-only: nothing can be posted through it. */
-  sending: boolean;
+  /**
+   * False keeps the connection read-only: nothing can be posted through it.
+   * A function is asked again at every send, so an account put back into
+   * practice stops being able to post straight away.
+   */
+  sending: boolean | (() => boolean);
   now?: () => number;
   onGroups?: (groups: GroupInfo[]) => void;
   /** The phone removed this linked device, so it has to be linked again. */
   onLoggedOut?: () => void;
+  /**
+   * Saved contacts, to choose from when forwarding: names and numbers, nothing
+   * else. Without this the address book is never asked for.
+   */
+  onContacts?: (people: Person[]) => void;
+  /** False when none are kept yet, so the whole address book is asked for once. */
+  hasContacts?: () => boolean;
 }
 
 // Values of proto.Message.ProtocolMessage.Type and proto.WebMessageInfo.StubType.
@@ -44,6 +81,8 @@ const PROTOCOL_REVOKE = 0;
 const PROTOCOL_EDIT = 14;
 const STUB_REVOKE = 1;
 const LOGGED_OUT = 401;
+/** WhatsApp's answers that mean "no picture for you": none set, or their privacy setting hides it. */
+const NO_PICTURE = new Set([400, 401, 403, 404]);
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const KEPT_FOR_QUOTING = 1500;
 
@@ -74,6 +113,16 @@ const seconds = (value: unknown): number => {
 const statusCode = (error: unknown): number | undefined =>
   (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
 
+/**
+ * The code WhatsApp itself gave when it answered a question with an error.
+ * Baileys carries that in `data` and leaves the status at a plain 500, so the
+ * status alone cannot tell "there is no picture" from a real failure.
+ */
+const answeredCode = (error: unknown): number | undefined => {
+  const data = (error as { data?: unknown } | undefined)?.data;
+  return Number.isInteger(data) ? (data as number) : statusCode(error);
+};
+
 /** A photo, or an image sent as a file. */
 function imageOf(content: proto.IMessage): { mime: string; caption: string | undefined; bytes: number } | null {
   const photo = content.imageMessage;
@@ -83,6 +132,27 @@ function imageOf(content: proto.IMessage): { mime: string; caption: string | und
     return { mime: file.mimetype, caption: file.caption ?? undefined, bytes: seconds(file.fileLength) };
   }
   return null;
+}
+
+/**
+ * What is passed on to a friend: the photo and its caption, and nothing else.
+ * A group message can carry the group's key material and other wrapping beside
+ * the photo, and none of that belongs in someone else's chat.
+ */
+function photoOnly(message: WAMessage): WAMessage | null {
+  const content = unwrap(message.message);
+  if (content?.imageMessage) return { ...message, message: { imageMessage: content.imageMessage } };
+  if (content?.documentMessage?.mimetype?.startsWith('image/')) return { ...message, message: { documentMessage: content.documentMessage } };
+  return null;
+}
+
+const PHONE_ADDRESS = /^(\d{8,15})(?::\d+)?@s\.whatsapp\.net$/;
+
+/** A contact as a name and a number. One with no saved name, or no number WhatsApp will tell, is left out. */
+function personOf(contact: WaContact): Person | null {
+  const name = contact.name?.trim().slice(0, 80);
+  const phone = (PHONE_ADDRESS.exec(contact.phoneNumber ?? '') ?? PHONE_ADDRESS.exec(contact.id))?.[1];
+  return name && phone ? { name, phone } : null;
 }
 
 const captionOf = (content: proto.IMessage | null): string | null =>
@@ -105,6 +175,7 @@ export class BaileysTransport implements Transport {
   private socket: WaSocket | null = null;
   private state: ConnectionState = 'idle';
   private groups: GroupInfo[] = [];
+  private askedForEveryContact = false;
 
   constructor(options: BaileysTransportOptions) {
     this.options = options;
@@ -127,6 +198,7 @@ export class BaileysTransport implements Transport {
         if (update.connection === 'open') {
           this.setState('open');
           void this.refreshGroups(socket);
+          void this.refreshContacts(socket);
         } else if (update.connection === 'connecting') {
           this.setState('connecting');
         } else if (update.connection === 'close') {
@@ -169,6 +241,13 @@ export class BaileysTransport implements Transport {
         }
       }),
     );
+    socket.on(
+      'contacts.upsert',
+      mine((contacts) => {
+        const people = contacts.flatMap((contact) => personOf(contact) ?? []);
+        if (people.length > 0) this.options.onContacts?.(people);
+      }),
+    );
     socket.on('groups.upsert', mine(() => void this.refreshGroups(socket)));
     socket.on('groups.update', mine(() => void this.refreshGroups(socket)));
 
@@ -206,13 +285,54 @@ export class BaileysTransport implements Transport {
   }
 
   async sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }> {
-    if (!this.options.sending) throw new Error('This build only reads from WhatsApp. Nothing was posted.');
+    const { sending } = this.options;
+    if (!(typeof sending === 'function' ? sending() : sending)) throw new Error('This connection only reads from WhatsApp. Nothing was posted.');
     const original = this.originals.get(refKey(ref));
     if (!original) throw new Error('The original message is not available to quote.');
     if (!this.socket || this.state !== 'open') throw new Error('WhatsApp is not connected right now.');
     const messageId = await this.socket.sendQuoted(ref.groupId, text, original);
     if (!messageId) throw new Error('WhatsApp did not confirm the reply.');
     return { messageId };
+  }
+
+  async forwardMessage(ref: MessageRef, phone: string): Promise<{ messageId: string }> {
+    // Everything up to the send itself is certain: nothing has left, so the person may try again.
+    const { sending } = this.options;
+    if (!(typeof sending === 'function' ? sending() : sending)) throw new NotSentError('This connection only reads from WhatsApp. Nothing was forwarded.');
+    const original = this.originals.get(refKey(ref));
+    const photo = original && photoOnly(original);
+    if (!photo) throw new NotSentError('The original message is not available to forward.');
+    if (!this.socket || this.state !== 'open') throw new NotSentError('WhatsApp is not connected right now.');
+    const address = await this.socket.findUser(phone).catch(() => {
+      throw new NotSentError('That number could not be looked up on WhatsApp. Try again.');
+    });
+    if (!address) throw new NotSentError('That number is not on WhatsApp.');
+    const messageId = await this.socket.forwardTo(address, photo);
+    if (!messageId) throw new Error('WhatsApp did not confirm the forward.');
+    return { messageId };
+  }
+
+  /** Whether WhatsApp can be asked anything right now. */
+  get connected(): boolean {
+    return this.state === 'open';
+  }
+
+  /**
+   * The small profile picture of a group (by its id) or a person (by number,
+   * digits only). Null when there is none or it is not shown to this account.
+   * Throws when it could not be asked, so it can be tried again later.
+   * Reading a picture sends nothing to the group or the person.
+   */
+  async picture(kind: 'group' | 'user', id: string): Promise<Uint8Array | null> {
+    if (!this.socket || this.state !== 'open') throw new Error('WhatsApp is not connected right now.');
+    const address = kind === 'group' ? id : `${id}@s.whatsapp.net`;
+    if (kind === 'group' ? !isGroup(id) : !/^\d{8,15}$/.test(id)) return null;
+    try {
+      return await this.socket.picture(address);
+    } catch (error) {
+      if (NO_PICTURE.has(answeredCode(error) ?? 0)) return null;
+      throw error;
+    }
   }
 
   /** Resolves once everything received so far has been reported. For tests. */
@@ -287,6 +407,19 @@ export class BaileysTransport implements Transport {
     } catch {
       // The list stays as it was and is asked for again on the next change.
     }
+  }
+
+  /**
+   * Asks for the address book when the connection opens. The first time there
+   * is nothing kept, all of it; after that only what changed. Only names and
+   * numbers are read, and they go to this computer and nowhere else.
+   */
+  private async refreshContacts(socket: WaSocket): Promise<void> {
+    if (!this.options.onContacts) return;
+    const all = !this.askedForEveryContact && this.options.hasContacts?.() === false;
+    if (all) this.askedForEveryContact = true;
+    // If it fails the list stays as it was; people added by hand can still be chosen.
+    await socket.syncContacts(all).catch(() => {});
   }
 
   private inOrder(groupId: string, work: () => void | Promise<void>): void {

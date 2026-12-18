@@ -82,7 +82,7 @@ export function Groups({ account }: { account: AccountState }) {
                 <li className="group" key={group.id}>
                   <label className="setting">
                     <span className="who">
-                      <Avatar name={group.name} />
+                      <Avatar name={group.name} picture={{ accountId: account.account.id, kind: 'group', id: group.id }} />
                       <strong>{group.name}</strong>
                     </span>
                     <input

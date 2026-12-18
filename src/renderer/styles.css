@@ -130,6 +130,11 @@ h3 {
   outline-offset: 2px;
 }
 
+/* Hidden means gone, whatever display the element's own class gives it. */
+[hidden] {
+  display: none !important;
+}
+
 /* ------------------------------------------------------------ controls */
 
 button,
@@ -714,6 +719,45 @@ textarea:hover {
   gap: var(--s2);
 }
 
+/* A service in the order photos are sent to: a row that opens to its key and its models. */
+.service .rank {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--line-soft);
+  font-size: var(--t-small);
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.service .interest-head .btn-quiet {
+  min-height: 28px;
+  margin-right: calc(-1 * var(--s2));
+  font-size: var(--t-small);
+}
+
+.service-body {
+  padding: 0 0 var(--s3) 24px;
+}
+
+.service-body .setting-block {
+  border-top: 1px solid var(--line-soft);
+}
+
+/* Adding a friend: name, number and the button on one line, ending where the rows end. */
+.friend-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: var(--s2);
+}
+
+.friends .btn-quiet {
+  margin-right: calc(-1 * var(--s2));
+}
+
 /* A setting whose control is too big for the right-hand side: label above, choices below. */
 .setting-block {
   display: grid;
@@ -771,9 +815,11 @@ textarea:hover {
   white-space: nowrap;
 }
 
-/* A group or an account, as a pin badge with its initials: a rim, a glint, and
-   pinned on a little crooked. */
+/* A group, an account or a person, as a pin badge with its initials: a rim, a
+   glint, and pinned on a little crooked. Their WhatsApp picture, when there is
+   one to show, fades in over the badge and sits straight. */
 .avatar {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
@@ -793,6 +839,49 @@ textarea:hover {
   transform: rotate(var(--tilt, 0deg));
 }
 
+.avatar.is-small {
+  width: 24px;
+  height: 24px;
+  box-shadow:
+    inset 0 0 0 1px hsl(var(--hue) 34% 62%),
+    inset 0 -2px 0 hsl(var(--hue) 40% 74%);
+  font-size: 10px;
+}
+
+.avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.avatar.has-photo {
+  transform: none;
+}
+
+.avatar.has-photo img {
+  opacity: 1;
+}
+
+/* A hairline, so a pale picture still has an edge on a pale page. */
+.avatar.has-photo::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12);
+  content: '';
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar img {
+    transition: none;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   .avatar {
     background:
@@ -802,6 +891,16 @@ textarea:hover {
       inset 0 0 0 1.5px hsl(var(--hue) 30% 44%),
       inset 0 -3px 0 hsl(var(--hue) 30% 24%);
     color: hsl(var(--hue) 70% 88%);
+  }
+
+  .avatar.is-small {
+    box-shadow:
+      inset 0 0 0 1px hsl(var(--hue) 30% 44%),
+      inset 0 -2px 0 hsl(var(--hue) 30% 24%);
+  }
+
+  .avatar.has-photo::after {
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
   }
 }
 
@@ -1003,7 +1102,18 @@ textarea:hover {
   margin-bottom: var(--s3);
 }
 
-.lot-head span {
+.lot-head h3 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.lot-head h3 .avatar {
+  align-self: center;
+}
+
+.lot-head > span {
   font-size: var(--t-label);
   color: var(--muted);
 }
@@ -1251,8 +1361,179 @@ input[type='text'].claim-text {
 
 .claim-actions {
   display: grid;
-  grid-template-columns: 1fr 1.6fr;
+  grid-template-columns: 1fr 1fr 1.6fr;
   gap: var(--s2);
+}
+
+/* A practice Send is hollow, like the dot a practice reply leaves in the feed. */
+.btn-claim.is-practice {
+  background: transparent;
+  color: var(--claim);
+  box-shadow: inset 0 0 0 1px var(--claim);
+}
+
+/* Choosing who a photo goes to. It takes the place of the reply box while it is open. */
+.people {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+/* The search box holds the people already chosen, the way an address line does. */
+.people-find {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 44px;
+  padding: 5px 6px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.people-find:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.people-find input[type='text'] {
+  flex: 1 1 96px;
+  width: auto;
+  min-width: 96px;
+  min-height: 32px;
+  padding: 0 var(--s1);
+  border: 0;
+  background: none;
+  outline: none;
+}
+
+.people-chosen {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--line-soft);
+  font-size: var(--t-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.people-chosen:hover {
+  background: var(--line);
+}
+
+/* As tall as the people it shows, and the card and its window follow. It stops at six and a
+   half rows, so the cut-off one says there is more to scroll. */
+.people-rows {
+  max-height: 247px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: var(--t-label);
+}
+
+.people-rows [role='option'] {
+  display: grid;
+  grid-template-columns: 16px 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 38px;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.people-rows .is-active {
+  background: var(--line-soft);
+}
+
+.people-rows .is-chosen {
+  font-weight: 600;
+}
+
+.people-rows .is-had {
+  color: var(--muted);
+  cursor: default;
+}
+
+.people .clip {
+  white-space: nowrap;
+}
+
+.people-phone {
+  font-size: var(--t-small);
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.tick {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-content: center;
+  border: 1.5px solid var(--muted);
+  border-radius: 4px;
+}
+
+.is-chosen .tick {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.is-chosen .tick::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border-bottom: 2px solid var(--raised);
+  border-left: 2px solid var(--raised);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.is-had .tick {
+  visibility: hidden;
+}
+
+.people-head {
+  padding: 6px 6px 2px;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.people-none {
+  padding: var(--s2) 6px;
+  color: var(--muted);
+}
+
+.people-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+.people-actions .btn {
+  min-width: 0;
+  min-height: 44px;
+  font-size: var(--t-body);
+}
+
+.forward-note {
+  display: block;
+}
+
+.detail .people {
+  margin-top: var(--s4);
+}
+
+.detail-actions {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s4);
 }
 
 .claim-actions .btn {
@@ -1460,7 +1741,8 @@ input[type='text'].claim-text {
   transition: transform 150ms ease-out;
 }
 
-.interest.is-open .chevron {
+.interest.is-open .chevron,
+.service.is-open .chevron {
   transform: rotate(90deg);
 }
 
@@ -1578,18 +1860,15 @@ input[type='text'].claim-text {
   background: var(--raised);
 }
 
+/* The card is as wide and as tall as its photo and words need. The window follows it. */
 .card {
   display: flex;
   flex-direction: column;
-  height: 100%;
 }
 
-/* The photo takes whatever height the name, reply box and buttons leave, so a
-   tall phone photo can never push them out of the window. */
 .card-photo {
   position: relative;
-  flex: 1 1 0;
-  min-height: 160px;
+  flex: none;
   overflow: hidden;
   background: var(--line-soft);
   -webkit-app-region: drag;
@@ -1600,8 +1879,8 @@ input[type='text'].claim-text {
   inset: 0;
   width: 100%;
   height: 100%;
-  /* Never cropped: the numbers on the photo have to be readable. */
-  object-fit: contain;
+  /* The box already has the photo's shape. This only trims one too tall or too wide for the card to follow. */
+  object-fit: cover;
 }
 
 .card-photo .sticker {
@@ -1622,8 +1901,14 @@ input[type='text'].claim-text {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: var(--s2);
-  padding: var(--s3) var(--s4) var(--s3);
+  gap: var(--s3);
+  padding: var(--s3) var(--s4) var(--s4);
+}
+
+.card-who {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .card-body h1 {
@@ -1633,31 +1918,33 @@ input[type='text'].claim-text {
   white-space: nowrap;
 }
 
+/* One line where it fits. On a narrow card it wraps, so the group is never cut off. */
 .card-meta {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--s2);
+  min-width: 0;
   font-size: var(--t-label);
   color: var(--muted);
 }
 
+.card-meta .studs {
+  flex: none;
+}
+
+/* With several figures the wanted ones are the name of the card. */
 .card-body .figures {
-  max-height: 146px;
+  max-height: 150px;
   overflow-y: auto;
   /* Room for the pencil circles, which sit just outside each number. */
   padding: 2px;
+  margin-bottom: var(--s1);
+  font-size: var(--t-body);
+  font-weight: 600;
 }
 
-.card-body .claim {
-  margin-top: auto;
-}
-
-.card-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s3);
-  font-size: var(--t-small);
-  color: var(--muted);
+.card-body .figures .is-gone {
+  font-weight: 400;
 }
 
 .timer {
@@ -1675,7 +1962,7 @@ input[type='text'].claim-text {
 
 .card-idle {
   display: grid;
-  height: 100%;
+  height: 100vh;
   place-content: center;
   padding: var(--s5);
   text-align: center;

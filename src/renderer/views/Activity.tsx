@@ -12,6 +12,9 @@ const LABEL: Record<AuditType, string> = {
   'practice-claim': 'Practice',
   'send-failed': 'Failed',
   refused: 'Not sent',
+  forwarded: 'Forwarded',
+  'practice-forward': 'Practice',
+  'forward-failed': 'Not forwarded',
 };
 
 const when = (ms: number): string =>
