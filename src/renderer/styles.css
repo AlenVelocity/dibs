@@ -1766,6 +1766,58 @@ input[type='text'].claim-text {
   gap: var(--s2);
 }
 
+/* A budget is typed, not stepped, so its box takes text and keeps the look of the other number boxes. */
+.amount.budget {
+  padding-right: 0;
+  font-size: inherit;
+}
+
+.amount.budget input[type='text'] {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Each series carries its budget in its own row, in one column down the list. */
+.interest-head .amount.budget {
+  flex: none;
+  width: 88px;
+}
+
+/* A series with no budget keeps a quiet box, so the ones that have one stand out down the column. */
+.interest-head .amount.budget:has(input:placeholder-shown):not(:hover, :focus-within) {
+  border-color: var(--line-soft);
+  background: transparent;
+}
+
+.interest-cols {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 calc(40px + var(--s4)) var(--s1) 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.interest-cols span {
+  width: 88px;
+  padding-left: 11px;
+}
+
+.interest.is-off .amount.budget input[type='text'],
+.interests.is-paused .amount.budget input[type='text'] {
+  color: var(--muted);
+}
+
+.interests > .setting .setting-label small {
+  max-width: 56ch;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

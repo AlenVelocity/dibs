@@ -1,4 +1,5 @@
 import { ApprovalGate, ClaimService } from './approval.ts';
+import type { BudgetClaim } from './budget.ts';
 import { Classifier } from './classifier.ts';
 import { Engine, type MediaStore } from './engine.ts';
 import { ForwardService } from './forward.ts';
@@ -24,6 +25,8 @@ export interface DibsOptions {
   sleep?: (ms: number) => Promise<void>;
   onChange?: () => void;
   onPrompt?: (prompt: PromptView, item: ItemView) => void;
+  /** Dibs replied to a photo without asking, because it was within a budget. Called once the reply has gone, or has not. */
+  onBudgetClaim?: (item: ItemView, outcome: ClaimOutcome) => void;
 }
 
 export interface Dibs {
@@ -48,7 +51,9 @@ export interface Dibs {
 /**
  * Wires the app together. The transport is split here: the engine gets the
  * read half, and the send half goes to ClaimService and ForwardService and
- * nowhere else.
+ * nowhere else. A reply goes out for one of two reasons, both wired here: the
+ * person pressed Send (userApproves), or the figure was within a budget they
+ * set (claimWithinBudget).
  */
 export function createDibs(options: DibsOptions): Dibs {
   const { reader, sender } = splitTransport(options.transport);
@@ -76,6 +81,7 @@ export function createDibs(options: DibsOptions): Dibs {
     now,
     onChange: options.onChange,
     onPrompt: options.onPrompt,
+    onWithinBudget: (item, claim) => claimWithinBudget(item, claim),
   });
   const claims = new ClaimService({
     sender,
@@ -103,6 +109,15 @@ export function createDibs(options: DibsOptions): Dibs {
       canForward: (ref) => reader.canQuote(ref),
     },
   });
+
+  /** The engine found a figure within budget. The reply goes through the same checks, limits and log as any other. */
+  async function claimWithinBudget(item: ItemView, claim: BudgetClaim): Promise<void> {
+    const approval = gate.approveWithinBudget(item, claim.text, claim.why);
+    const outcome: ClaimOutcome = approval ? await claims.execute(approval) : { kind: 'refused', at: now(), reason: 'no-text' };
+    if (outcome.kind === 'refused') engine.noteBudgetRefused(item.id, outcome);
+    else engine.noteClaim(item.id, outcome);
+    options.onBudgetClaim?.(item, outcome);
+  }
 
   return {
     engine,

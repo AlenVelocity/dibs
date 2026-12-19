@@ -72,6 +72,17 @@ export interface Sale {
   prices: number[];
   /** The one price for a single figure or a whole set. */
   total: number | null;
+  /**
+   * The seller's own number for the item, typed before the price: the 457 in
+   * "457 - 250". It names the item in the seller's list and is never a price.
+   */
+  itemNo: number | null;
+  /**
+   * True when the caption itself settles both the price and how it applies.
+   * False when either was a guess, or came from the vision step. Only a sure
+   * price can be replied to without asking.
+   */
+  sure: boolean;
   caption: string | null;
 }
 
@@ -97,9 +108,12 @@ export interface BestMatch {
   reason: string;
 }
 
+/** Who decided a reply should go: the person, on a prompt, or a budget they set beforehand. */
+export type ClaimedBy = 'you' | 'budget';
+
 export type ClaimOutcome =
-  | { kind: 'sent'; at: number; text: string; sentMessageId: string }
-  | { kind: 'practice'; at: number; text: string }
+  | { kind: 'sent'; at: number; text: string; sentMessageId: string; by: ClaimedBy }
+  | { kind: 'practice'; at: number; text: string; by: ClaimedBy }
   | { kind: 'failed'; at: number; message: string }
   | { kind: 'refused'; at: number; reason: RefusalReason };
 
@@ -203,6 +217,7 @@ export type AuditType =
   | 'prompt-expired'
   | 'prompt-withdrawn'
   | 'approved'
+  | 'within-budget'
   | 'sent'
   | 'practice-claim'
   | 'send-failed'

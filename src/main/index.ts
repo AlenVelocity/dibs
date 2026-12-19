@@ -1,13 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, screen, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protocol, safeStorage, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import QRCode from 'qrcode';
 import { Classifier } from '../core/classifier.ts';
 import { createDibs } from '../core/compose.ts';
 import { packFeed, readFeed } from '../core/feed-file.ts';
 import { DEMO_ACCOUNTS, DEMO_CONTACTS, demoImages, demoPicture, demoScenario, teachDemo, type DemoAccount } from '../core/demo.ts';
-import { emptyProfile, normalize, ProfileSchema, type Profile } from '../core/interests.ts';
+import { emptyProfile, normalize, ProfileSchema, withoutBudgets, type Profile } from '../core/interests.ts';
 import { MockTransport } from '../core/mock-transport.ts';
 import { addContacts, emptyPeople, everyone, MAX_PICKED, noteRecent, PeopleFileSchema, recentPeople, type PeopleFile, type Person } from '../core/people.ts';
 import { PictureIndexSchema, pictureKey, PictureStore, type PictureIndex, type PictureKind } from '../core/pictures.ts';
@@ -22,7 +22,7 @@ import {
   type SharedSettings,
 } from '../core/settings.ts';
 import type { Transport } from '../core/transport.ts';
-import type { AuditEntry, AuditLog, ForwardOutcome, GroupInfo, ItemImage } from '../core/types.ts';
+import type { AuditEntry, AuditLog, ClaimOutcome, ForwardOutcome, GroupInfo, ItemImage, ItemView } from '../core/types.ts';
 import { AllFailedError, ChainVisionProvider, NoServiceError, type ChainLink } from '../core/vision/chain.ts';
 import { checkVisionKey, createVisionProvider } from '../core/vision/create.ts';
 import { checkFailureText, keyCheckText } from '../core/vision/failure.ts';
@@ -39,7 +39,7 @@ import {
   type PeopleList,
   type SaveResult,
 } from '../shared/api.ts';
-import { itemName } from '../shared/naming.ts';
+import { itemName, priceLabel } from '../shared/naming.ts';
 import { BaileysTransport } from '../whatsapp/baileys-transport.ts';
 import { beginLink, openSocket } from '../whatsapp/connect.ts';
 import { KeptOriginals } from '../whatsapp/originals.ts';
@@ -483,6 +483,7 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
         onPrompt: () => {
           if (shared.prompt.sound && !QUIET) shell.beep();
         },
+        onBudgetClaim: tellBudgetClaim,
       }),
       ticker: setInterval(() => opened.dibs.engine.tick(), 1000),
     };
@@ -646,6 +647,24 @@ function adoptGroups(target: Session, groups: GroupInfo[]): void {
   }
   if (changed) writeJson(target.settingsFile, target.settings);
   scheduleBroadcast();
+}
+
+/**
+ * Dibs replied without asking, because a figure was within budget. There was
+ * no card, so the computer's own notification says what was just claimed. A
+ * reply that was held back needs none: the card comes up and asks instead.
+ */
+function tellBudgetClaim(item: ItemView, outcome: ClaimOutcome): void {
+  if (QUIET || outcome.kind === 'refused' || !Notification.isSupported()) return;
+  const title =
+    outcome.kind === 'sent'
+      ? `Dibs replied “${outcome.text}” for you`
+      : outcome.kind === 'practice'
+        ? `Practice: Dibs would have replied “${outcome.text}”`
+        : 'Dibs tried to reply and may not have. Check the group';
+  const notice = new Notification({ title, body: [itemName(item), priceLabel(item.sale), item.groupName].filter(Boolean).join(' · '), silent: !shared.prompt.sound });
+  notice.on('click', () => showMainWindow());
+  notice.show();
 }
 
 /** Stops reading the account's groups and closes anything it was asking. The feed stays. */
@@ -1011,7 +1030,8 @@ async function start(): Promise<void> {
       filters: [{ name: 'Dibs collection', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return null;
-    writeFileSync(result.filePath, JSON.stringify({ app: 'dibs', kind: 'collection', profile }, null, 2));
+    // Budgets stay behind: they are this person's, and a file must not hand them to someone else.
+    writeFileSync(result.filePath, JSON.stringify({ app: 'dibs', kind: 'collection', profile: withoutBudgets(profile) }, null, 2));
     return { ok: true };
   });
 
@@ -1025,7 +1045,8 @@ async function start(): Promise<void> {
     if (result.canceled || !path) return null;
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as { profile?: unknown };
-      const incoming = ProfileSchema.parse(raw.profile ?? raw);
+      // A file can add things to look for. It can never add a budget, which would let it spend for the person.
+      const incoming = withoutBudgets(ProfileSchema.parse(raw.profile ?? raw));
       // Adds what is new and leaves the person's own entries as they are.
       const have = new Set(profile.interests.map((interest) => interest.id));
       const lookalikes = new Set(profile.lookalikes.map(normalize));

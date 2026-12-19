@@ -124,3 +124,21 @@ describe('when a photo was posted', () => {
     expect(dayTime(at(12, 9), now)).not.toMatch(/Yesterday/);
   });
 });
+
+describe('a feed kept by an earlier build', () => {
+  it('still opens: its prices are not sure, and its replies were the person’s own', async () => {
+    const [pikachu, , cloud] = await closedMidSale();
+    const { itemNo: _itemNo, sure: _sure, ...oldSale } = cloud!.sale;
+    const { by: _by, ...oldClaim } = cloud!.claim as Extract<ItemView['claim'], { kind: 'practice' }>;
+    const read = readFeed({ version: 1, items: [pikachu, { ...cloud, sale: oldSale, claim: oldClaim }] });
+    expect(read.map((item) => item.ref.messageId)).toEqual(['m-pikachu', 'm-cloud']);
+    expect(read[1]).toMatchObject({ sale: { total: 650, itemNo: null, sure: false }, claim: { kind: 'practice', by: 'you' } });
+  });
+
+  it('keeps the item number and who replied', async () => {
+    const h = harness({ mode: 'practice' });
+    h.profile.interests.find((interest) => interest.id === 'pokemon')!.budget = 300;
+    await h.post('pikachu', { caption: '457- 250' });
+    expect(kept(h)[0]).toMatchObject({ sale: { itemNo: 457, total: 250, sure: true }, claim: { kind: 'practice', by: 'budget' } });
+  });
+});

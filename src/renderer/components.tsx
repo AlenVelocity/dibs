@@ -181,6 +181,8 @@ export function standing(item: ItemView): { label: string; kind: 'asking' | 'you
   if (item.promptState === 'open') return { label: 'Asking you', kind: 'asking' };
   if (item.claim?.kind === 'sent' || item.availability === 'claimed-by-me') return { label: 'Yours', kind: 'yours' };
   if (item.claim?.kind === 'practice') return { label: 'Practice', kind: 'practice' };
+  // Nobody was watching a card when a reply within budget went wrong, so the tile has to say it.
+  if (item.claim?.kind === 'failed') return { label: 'Check the group', kind: 'plain' };
   if (item.missed) return { label: 'Missed', kind: 'missed' };
   if (item.availability === 'removed') return { label: 'Removed', kind: 'plain' };
   if (item.availability === 'claimed-by-other') return { label: 'Gone', kind: 'plain' };
@@ -196,8 +198,16 @@ function passedOn(item: ItemView): string | null {
 
 /** One sentence on where an item stands. */
 export function itemStanding(item: ItemView): string {
-  if (item.claim?.kind === 'sent') return `You claimed it. Dibs replied “${item.claim.text}”.`;
-  if (item.claim?.kind === 'practice') return `Practice claim. Dibs would have replied “${item.claim.text}”; nothing was sent.`;
+  if (item.claim?.kind === 'sent') {
+    return item.claim.by === 'budget'
+      ? `It was within your budget, so Dibs replied “${item.claim.text}” without asking.`
+      : `You claimed it. Dibs replied “${item.claim.text}”.`;
+  }
+  if (item.claim?.kind === 'practice') {
+    return item.claim.by === 'budget'
+      ? `Practice. It was within your budget, so Dibs would have replied “${item.claim.text}” without asking; nothing was sent.`
+      : `Practice claim. Dibs would have replied “${item.claim.text}”; nothing was sent.`;
+  }
   if (item.claim?.kind === 'failed') return 'Your reply may not have been posted. Check the group.';
   if (item.claim?.kind === 'refused') return item.note ?? 'Nothing was sent.';
   if (item.availability === 'claimed-by-me') return 'You claimed it from another device.';

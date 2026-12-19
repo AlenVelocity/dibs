@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ItemView } from '../../core/types.ts';
+import { hasBudgets } from '../../core/interests.ts';
 import { VISION_CATALOGUE } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
 import { lotsOf } from '../../shared/lots.ts';
@@ -14,6 +15,7 @@ import {
   Mark,
   PeoplePicker,
   Photo,
+  priceLabel,
   saleSentence,
   standing,
   Strip,
@@ -112,6 +114,16 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
           <div>
             <dt>Seller wrote</dt>
             <dd>{item.sale.caption}</dd>
+          </div>
+        )}
+        {/* Said only when the caption had an item number, so it is plain which number Dibs took as the price. */}
+        {item.sale.itemNo !== null && (
+          <div>
+            <dt>Read as</dt>
+            <dd className="num">
+              Item {item.sale.itemNo}
+              {priceLabel(item.sale) ? `, price ${priceLabel(item.sale)}` : ', no price given'}
+            </dd>
           </div>
         )}
         {several && !item.numbered && (
@@ -223,6 +235,7 @@ export function Feed({
   const standIn = keyed.find((id) => !state.vision.failing[id]);
   const watching = Object.values(account.settings.groups).filter((group) => group.watching).length;
   const { connection } = account.feed;
+  const budgets = state.profile.budgetsOn && hasBudgets(state.profile);
 
   const standingNow = !account.listening
     ? 'Paused. Nothing is read until listening is back on.'
@@ -231,7 +244,9 @@ export function Feed({
         ? 'Connecting to WhatsApp…'
         : 'Not connected. Dibs keeps trying.'
       : account.settings.mode === 'live'
-        ? 'Live. A reply is posted only when you press Send.'
+        ? budgets
+          ? 'Live. A reply is posted when you press Send, or by itself for a figure within your budget.'
+          : 'Live. A reply is posted only when you press Send.'
         : real
           ? 'Practice mode. Nothing is posted.'
           : 'Practice mode. Made-up sales, nothing is sent.';

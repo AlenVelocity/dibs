@@ -34,7 +34,8 @@ function setup() {
 describe('the send path', () => {
   it('cannot be given a home-made approval', async () => {
     const { claims, sent } = setup();
-    expect(() => new Approval(Symbol('guess'), {} as never, 'Sold')).toThrow();
+    expect(() => new Approval(Symbol('guess'), {} as never, 'Sold', 'you')).toThrow();
+    expect(() => new Approval(Symbol('guess'), {} as never, 'Sold', 'budget')).toThrow();
 
     const lookalike = { promptId: 'p', itemId: 'g|m1', ref, text: 'Sold' } as unknown as Approval;
     expect(await claims.execute(lookalike)).toMatchObject({ kind: 'refused', reason: 'approval-invalid' });
@@ -119,5 +120,44 @@ describe('the send path', () => {
     expect(gate.approveFromUser(prompt.id, 'x'.repeat(201))).toMatchObject({ ok: false, reason: 'text-too-long', stillOpen: true });
     expect(gate.openPrompts()).toHaveLength(1);
     expect(gate.approveFromUser(prompt.id, 'Sold').ok).toBe(true);
+  });
+});
+
+describe('a reply within budget', () => {
+  it('is a genuine approval that says where it came from, used once, and logged with its reason', async () => {
+    const { gate, claims, sent, audit } = setup();
+    const approval = gate.approveWithinBudget({ id: 'g|m1', ref }, ' Sold ', 'Cloud Strife at 250 (budget 500)')!;
+    expect(approval).toMatchObject({ by: 'budget', text: 'Sold', itemId: 'g|m1', ref });
+
+    expect(await claims.execute(approval)).toMatchObject({ kind: 'sent', text: 'Sold', by: 'budget' });
+    expect(await claims.execute(approval)).toMatchObject({ kind: 'refused', reason: 'approval-reused' });
+    expect(sent).toEqual([{ ref, text: 'Sold' }]);
+    expect(audit.all()[0]).toMatchObject({ type: 'within-budget', itemId: 'g|m1', detail: 'Cloud Strife at 250 (budget 500). Replying "Sold" without asking.' });
+  });
+
+  it('is the one reply for that item: a prompt answered afterwards sends nothing', async () => {
+    const { gate, claims, sent } = setup();
+    const prompt = gate.openPrompt({ id: 'g|m1', ref }, 'Sold');
+    // The question that was open is closed when the budget answers.
+    await claims.execute(gate.approveWithinBudget({ id: 'g|m1', ref }, 'Sold', 'why')!);
+    expect(gate.openPrompts()).toEqual([]);
+    expect(gate.approveFromUser(prompt.id)).toMatchObject({ ok: false, reason: 'prompt-not-open' });
+
+    const again = gate.approveFromUser(gate.openPrompt({ id: 'g|m1', ref }, 'Sold').id);
+    expect(again.ok && (await claims.execute(again.approval))).toMatchObject({ kind: 'refused', reason: 'already-sent' });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is not made for a reply that is empty or far too long', () => {
+    const { gate, audit } = setup();
+    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, '   ', 'why')).toBeNull();
+    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, 'x'.repeat(500), 'why')).toBeNull();
+    expect(audit.all()).toEqual([]);
+  });
+
+  it('a person’s own approval says so', () => {
+    const { gate } = setup();
+    const approved = gate.approveFromUser(gate.openPrompt({ id: 'g|m1', ref }, 'Sold').id);
+    expect(approved.ok && approved.approval.by).toBe('you');
   });
 });

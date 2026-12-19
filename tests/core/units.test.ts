@@ -10,9 +10,11 @@ import {
   STARTER_PACKS,
   type Profile,
 } from '../../src/core/interests.ts';
+import { withinBudget } from '../../src/core/budget.ts';
+import { budgetFor, hasBudgets, withoutBudgets } from '../../src/core/interests.ts';
 import { claimedNumbers, cleanClaimText, parseSale, priceAt, suggestClaim } from '../../src/core/listing.ts';
 import { defaultGroupSettings, defaultSettings, isClaimText, SettingsSchema } from '../../src/core/settings.ts';
-import type { FigureView } from '../../src/core/types.ts';
+import type { Confidence, FigureView, ItemView } from '../../src/core/types.ts';
 import { buildSystemPrompt } from '../../src/core/vision/prompt.ts';
 import type { VisionMatch, VisionProvider, VisionVerdict } from '../../src/core/vision/provider.ts';
 import { jrpgProfile } from './helpers.ts';
@@ -160,6 +162,73 @@ describe('reading captions and claims', () => {
     expect(parseSale(undefined, 1)).toMatchObject({ mode: 'single', total: null, caption: null });
   });
 
+  it('takes the seller’s item number off the front, and reads the price after it', () => {
+    // The two captions the Bidheaven seller really typed.
+    expect(parseSale('457- 250', 1)).toMatchObject({ mode: 'single', itemNo: 457, total: 250, sure: true });
+    expect(parseSale('458- 250', 1)).toMatchObject({ mode: 'single', itemNo: 458, total: 250, sure: true });
+    for (const caption of ['457 - 250', '457-250', '457-250/-', '457) 250 fixed', '457: ₹250', '#457 250', 'No. 457 Rs 250', 'Item 457 - 250']) {
+      expect(parseSale(caption, 1), caption).toMatchObject({ itemNo: 457, total: 250, sure: true });
+    }
+    expect(parseSale('Item 12: 1.5k', 1)).toMatchObject({ itemNo: 12, total: 1500 });
+    // The number is the item's whatever the photo holds.
+    expect(parseSale('457- 550/220/650', 3)).toMatchObject({ mode: 'each', itemNo: 457, prices: [550, 220, 650], sure: true });
+    expect(parseSale('457- 2000 for all', 5)).toMatchObject({ mode: 'set', itemNo: 457, total: 2000 });
+    expect(parseSale('457- 250', 3)).toMatchObject({ mode: 'unclear', itemNo: 457, total: 250, sure: false });
+    expect(parseSale('457- 250', 3, 'each')).toMatchObject({ mode: 'each', itemNo: 457, prices: [250, 250, 250], sure: false });
+  });
+
+  it('does not mistake a price, or a figure number, for an item number', () => {
+    expect(parseSale('450', 1)).toMatchObject({ itemNo: null, total: 450, sure: true });
+    expect(parseSale('250 - Cloud Strife', 1)).toMatchObject({ itemNo: null, total: 250 });
+    expect(parseSale('250/-', 1)).toMatchObject({ itemNo: null, total: 250, sure: true });
+    expect(parseSale('2.5k', 1)).toMatchObject({ itemNo: null, total: 2500 });
+    expect(parseSale('1) 550  2) 220  3) 650', 3)).toMatchObject({ itemNo: null, prices: [550, 220, 650] });
+    expect(parseSale('12- 1) 550 2) 220', 2)).toMatchObject({ itemNo: 12, prices: [550, 220] });
+    expect(parseSale('Set of 5 - 2000', 5)).toMatchObject({ mode: 'set', itemNo: null, total: 2000 });
+  });
+
+  it('guesses when two bare numbers are all there is, and says it is a guess', () => {
+    expect(parseSale('457 250', 1)).toMatchObject({ itemNo: 457, total: 250, sure: false });
+    expect(parseSale('457 550/220/650', 3)).toMatchObject({ itemNo: 457, prices: [550, 220, 650], sure: false });
+    // Written as money, the second number is the price for certain.
+    expect(parseSale('457 ₹250', 1)).toMatchObject({ itemNo: 457, total: 250, sure: true });
+    expect(parseSale('250 + 50 shipping', 1)).toMatchObject({ itemNo: null, total: 250, sure: false });
+  });
+
+  it('reads a lone number as the item’s when it carries on the seller’s numbering', () => {
+    expect(parseSale('459', 1, undefined, { after: 458 })).toMatchObject({ itemNo: 459, total: null, sure: false });
+    expect(parseSale('461', 1, undefined, { after: 458 })).toMatchObject({ itemNo: 461, total: null });
+    // Not the next few numbers, so it is a price.
+    expect(parseSale('500', 1, undefined, { after: 458 })).toMatchObject({ itemNo: null, total: 500, sure: true });
+    expect(parseSale('459', 1)).toMatchObject({ itemNo: null, total: 459 });
+    expect(parseSale('₹459', 1, undefined, { after: 458 })).toMatchObject({ itemNo: null, total: 459 });
+    // With a price after it, the numbering changes nothing.
+    expect(parseSale('459- 300', 1, undefined, { after: 458 })).toMatchObject({ itemNo: 459, total: 300, sure: true });
+  });
+
+  it('is only sure of a price when the caption says nothing else', () => {
+    for (const caption of ['450', '₹1,250/-', '250 fixed', 'Rs. 250 only', '457- 250', 'Cloud Strife ₹250']) {
+      expect(parseSale(caption, 1).sure, caption).toBe(true);
+    }
+    for (const caption of ['Cloud Strife 250', '2 pcs', '2 pcs 250', '457- 2 pcs 250', '457- 250 Cloud', '1/7 scale 3500', 'was 300 now 250']) {
+      expect(parseSale(caption, 1).sure, caption).toBe(false);
+    }
+    // With several numbers and nothing to tell them apart, the largest is shown.
+    expect(parseSale('2 pcs 250', 1).total).toBe(250);
+    expect(parseSale('1/7 scale 3500', 1).total).toBe(3500);
+    expect(parseSale('15cm figure', 1).total).toBeNull();
+
+    expect(parseSale('550/220/650', 3).sure).toBe(true);
+    expect(parseSale('300 each', 4).sure).toBe(true);
+    expect(parseSale('2000 for all', 5).sure).toBe(true);
+    // One price short, a name in the caption, a reading taken from the vision step: not sure.
+    expect(parseSale('550/220', 3).sure).toBe(false);
+    expect(parseSale('550/220/650 cloud tifa naruto', 3).sure).toBe(false);
+    expect(parseSale('2000 for these 5 together', 5).sure).toBe(false);
+    expect(parseSale('900', 3, 'each').sure).toBe(false);
+    expect(parseSale(undefined, 1).sure).toBe(false);
+  });
+
   it('reads a price for each numbered figure', () => {
     expect(parseSale('550/220/650', 3)).toMatchObject({ mode: 'each', prices: [550, 220, 650] });
     expect(parseSale('550 / 220 / 650 only', 3)).toMatchObject({ mode: 'each', prices: [550, 220, 650] });
@@ -203,6 +272,110 @@ describe('reading captions and claims', () => {
     expect(suggestClaim(trio, parseSale('900', 3), 'Mine')).toBe('Mine 1 2');
     expect(suggestClaim([figure(1, 'match'), figure(2, 'match', { takenBy: 'other' }), figure(3, 'match', { crossedOut: true })], parseSale('1/2/3', 3), 'Sold')).toBe('Sold 1');
     expect(cleanClaimText('  Sold\n 1   2 ')).toBe('Sold 1 2');
+  });
+});
+
+describe('budgets', () => {
+  const withBudgets = (): Profile => {
+    const profile = jrpgProfile();
+    const ff7 = profile.interests.find((interest) => interest.id === 'ff7')!;
+    ff7.budget = 800;
+    return profile;
+  };
+  const best = (interestId: string, character: string | null, confidence: Confidence) => ({ interestId, interestName: interestId, character, confidence, reason: 'test' });
+  const figure = (number: number, character: string | null, confidence: Confidence, price: number | null = null, extra: Partial<FigureView> = {}): FigureView => ({
+    number, outcome: 'match', crossedOut: false, takenBy: null, identified: 'x', best: best('ff7', character, confidence), price, ...extra,
+  });
+  const photo = (caption: string, figures: FigureView[], extra: Partial<ItemView> = {}): ItemView => ({
+    id: 'g|m', ref: { groupId: 'g', messageId: 'm', senderId: 's' }, groupName: 'G', lotId: 'l', timestamp: 0, imageId: 'i', status: 'match', identified: null,
+    figures, numbered: figures.length > 1, sale: parseSale(caption, figures.length), best: null, note: null, availability: 'open', missed: false,
+    promptState: null, claim: null, forwards: [], earlier: false, ...extra,
+  });
+
+  it('belong to a series, and none means none', () => {
+    const profile = withBudgets();
+    expect(budgetFor(profile, 'ff7')).toBe(800);
+    expect(budgetFor(profile, 'persona')).toBeNull();
+    expect(budgetFor(profile, 'made-up')).toBeNull();
+    expect(hasBudgets(profile)).toBe(true);
+    expect(hasBudgets(jrpgProfile())).toBe(false);
+  });
+
+  it('are paused together, and a series that is switched off has none', () => {
+    const paused = { ...withBudgets(), budgetsOn: false };
+    expect(budgetFor(paused, 'ff7')).toBeNull();
+    const off = withBudgets();
+    off.interests.find((interest) => interest.id === 'ff7')!.enabled = false;
+    expect(budgetFor(off, 'ff7')).toBeNull();
+    expect(hasBudgets(off)).toBe(false);
+  });
+
+  it('are left out of a list that is shared, and a list saved before budgets existed still opens', () => {
+    const shared = withoutBudgets({ ...withBudgets(), budgetsOn: false });
+    expect(hasBudgets(shared)).toBe(false);
+    expect(shared.budgetsOn).toBe(true);
+    expect(JSON.stringify(shared)).not.toContain('800');
+    expect(shared.interests.map((interest) => interest.name)).toEqual(jrpgProfile().interests.map((interest) => interest.name));
+
+    const old = { version: 1, promptAt: 'likely', lookalikes: [], interests: [{ id: 'ff7', name: 'Final Fantasy VII', characters: [{ name: 'Cloud Strife', cues: '' }] }] };
+    const opened = ProfileSchema.parse(old);
+    expect(opened.budgetsOn).toBe(true);
+    expect(opened.interests[0]).toMatchObject({ budget: null, characters: [{ name: 'Cloud Strife' }] });
+    // For a day a character could have a budget of its own. Such a file still opens, and that number is dropped.
+    const perCharacter = ProfileSchema.parse({ ...old, interests: [{ ...old.interests[0], budget: 300, characters: [{ name: 'Cloud Strife', cues: '', budget: 900 }] }] });
+    expect(perCharacter.interests[0]).toEqual(expect.objectContaining({ budget: 300, characters: [{ name: 'Cloud Strife', cues: '' }] }));
+    expect(budgetFor(perCharacter, 'ff7')).toBe(300);
+    expect(InterestSchema.safeParse({ id: 'a', name: 'A', budget: 0 }).success).toBe(false);
+    expect(InterestSchema.safeParse({ id: 'a', name: 'A', budget: 250.5 }).success).toBe(false);
+  });
+
+  it('reply without asking only for a certain match at a sure price within budget', () => {
+    const profile = withBudgets();
+    expect(withinBudget(photo('457- 650', [figure(1, 'Cloud Strife', 'certain')]), profile, 'Sold')).toEqual({
+      claim: { text: 'Sold', why: 'Cloud Strife at 650 (budget 800)' },
+    });
+    expect(withinBudget(photo('800', [figure(1, 'Cloud Strife', 'certain')]), profile, 'Mine').claim?.text).toBe('Mine');
+
+    const asks = (caption: string, one: FigureView, extra: Partial<ItemView> = {}) => {
+      const decision = withinBudget(photo(caption, [one], extra), profile, 'Sold');
+      expect(decision.claim, caption).toBeNull();
+      return decision.claim === null ? decision.why : null;
+    };
+    expect(asks('801', figure(1, 'Cloud Strife', 'certain'))).toBe('801 is over your budget of 800.');
+    expect(asks('801', figure(1, 'Sephiroth', 'certain'))).toBe('801 is over your budget of 800.');
+    expect(asks('250', figure(1, 'Cloud Strife', 'likely'))).toMatch(/not certain/);
+    expect(asks('Cloud 250', figure(1, 'Cloud Strife', 'certain'))).toMatch(/price clear/);
+    expect(asks('457 250', figure(1, 'Cloud Strife', 'certain'))).toMatch(/price clear/);
+    expect(asks('', figure(1, 'Cloud Strife', 'certain'))).toMatch(/price clear/);
+    // Gone already, crossed out, or nothing budgeted: no reply, and nothing to explain.
+    expect(asks('250', figure(1, 'Cloud Strife', 'certain'), { availability: 'claimed-by-other' })).toBeNull();
+    expect(asks('250', figure(1, 'Cloud Strife', 'certain', null, { crossedOut: true }))).toBeNull();
+    expect(asks('250', figure(1, 'Cloud Strife', 'certain', null, { best: best('persona', 'Joker', 'certain') }))).toBeNull();
+    expect(asks('250', figure(1, 'Cloud Strife', 'certain', null, { outcome: 'maybe' }))).toBeNull();
+    expect(withinBudget(photo('250', [figure(1, 'Cloud Strife', 'certain')]), { ...profile, budgetsOn: false }, 'Sold')).toEqual({ claim: null, why: null });
+  });
+
+  it('in a photo of several, reply only when every wanted figure is numbered and within budget', () => {
+    const profile = withBudgets();
+    const trio = (caption: string, extra: Partial<ItemView> = {}, thirdIs: 'unwanted' | 'likely' | 'certain' = 'unwanted') => {
+      const sale = parseSale(caption, 3);
+      const third = (thirdIs === 'unwanted' ? { outcome: 'skip', best: null } : {}) satisfies Partial<FigureView>;
+      const figures = [figure(1, 'Cloud Strife', 'certain'), figure(2, 'Tifa Lockhart', 'certain'), figure(3, 'Sephiroth', thirdIs === 'likely' ? 'likely' : 'certain', null, third)].map(
+        (one, index) => ({ ...one, price: sale.mode === 'each' ? (sale.prices[index] ?? null) : null }),
+      );
+      return withinBudget(photo(caption, figures, extra), profile, 'Sold');
+    };
+    // Cloud at 550 and Tifa at 220 are both under the series' 800, and the third is not wanted.
+    expect(trio('550/220/100')).toEqual({ claim: { text: 'Sold 1 2', why: 'Cloud Strife at 550 (budget 800), Tifa Lockhart at 220 (budget 800)' } });
+    expect(trio('550/220/100', {}, 'certain').claim).toMatchObject({ text: 'Sold 1 2 3' });
+    // A photo gets one reply. If any wanted figure would be left out of it, all of them are asked about.
+    expect(trio('550/820/100')).toMatchObject({ claim: null, why: expect.stringMatching(/Not everything/) });
+    expect(trio('550/220/100', {}, 'likely')).toMatchObject({ claim: null, why: expect.stringMatching(/Not everything/) });
+    expect(trio('900/820/100')).toMatchObject({ claim: null, why: '900 is over your budget of 800.' });
+    // Counted, not written on the photo: the number cannot be trusted enough to claim by.
+    expect(trio('550/220/100', { numbered: false })).toMatchObject({ claim: null, why: expect.stringMatching(/not numbered/) });
+    expect(trio('550/220')).toMatchObject({ claim: null, why: expect.stringMatching(/price clear/) });
+    expect(trio('500 for all')).toMatchObject({ claim: null, why: expect.stringMatching(/set/) });
   });
 });
 

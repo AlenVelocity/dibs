@@ -1,6 +1,6 @@
 # Dibs
 
-A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figures and merchandise you collect (figures, keychains, acrylic stands, minifigures) and asks before it claims one. You list the series and characters you want. When a posted photo matches, a small card appears with the reply already written ("Sold", or "Sold 1 2" for numbered figures). You can change the text, then send it as a reply to that exact item, forward the photo to a friend, or skip and send nothing. Dibs never claims or forwards on its own.
+A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figures and merchandise you collect (figures, keychains, acrylic stands, minifigures) and asks before it claims one. You list the series and characters you want. When a posted photo matches, a small card appears with the reply already written ("Sold", or "Sold 1 2" for numbered figures). You can change the text, then send it as a reply to that exact item, forward the photo to a friend, or skip and send nothing. Dibs claims by itself only where you gave it a budget, and never forwards on its own.
 
 ## How it works
 
@@ -11,11 +11,26 @@ A desktop app (Mac and Windows) that watches WhatsApp sale groups for the figure
 **Photos with a price caption.** Sellers post a photo with the price as the caption. Dibs reads:
 
 - one figure, one price: `650`
+- the seller's own item number in front of the price: `457 - 250`, `457- 250`, `#457 250`, `No. 457 Rs 250`. That is item 457 at 250. The item number is never taken for the price.
 - several numbered figures with a price each: `550/220/650` or `1) 550 2) 220 3) 650`
 - several figures sold together: `2000 for all`
 - a figure crossed out in the photo, which is no longer for sale
 
+A number counts as the item's when the seller marks it (`#`, `No.`, `Item`) or sets it apart from a price that follows (`-`, `:`, `)`). Two bare numbers, `457 250`, are read the same way as a guess. A lone number that carries on the seller's numbering (`459` after item 458) is taken as the item number with no price given. The details of a photo in the feed say how its caption was read: "Item 457, price 250".
+
 For each figure it works out whether it is on your list. The suggested reply names only the wanted numbers that are still available, and it changes if another buyer takes one while the card is up.
+
+**Budgets.** Under "What you collect", each series has a budget box in its row: the most you would pay for anything from it. Enter saves a budget and moves to the next series, so they can be typed down the list in one go. When a photo shows something from a series with a budget, Dibs replies without asking if all of this holds:
+
+- it is certain of the figure (four studs), not merely likely
+- the caption is nothing but the price, with or without an item number: `457 - 250`, `₹250`, `250 fixed`. A caption that says more (`2 pcs 250`, a name and a number) is asked about, because the number may not be the price
+- the price is at or under the budget
+- in a photo of several: the seller wrote the numbers on the photo and priced each figure, and every figure you want in it is within budget. Otherwise you are asked about all of them
+- it is not a set
+
+Anything else is asked about as before, and the photo's details say why ("650 is over your budget of 600"). A reply within budget goes through the same checks as one you send: the item must still be unclaimed, replies are spaced out, and they count against the daily claim limit in Settings. Once that limit is reached you are asked instead. The computer shows a notification each time, and the activity log records what was within which budget. In practice mode nothing is posted; the feed shows what Dibs would have replied. The switch under the list pauses them all without losing the numbers. Budgets are left out of a list you save for a friend, and a list you add from a file cannot bring any in.
+
+A budget is looked at once, when the photo has been checked. If the seller edits the price down afterwards, Dibs still asks.
 
 **Missed.** If another buyer claims something you wanted before you answered, the item is marked Missed in the feed.
 
@@ -29,6 +44,7 @@ Built and tested on made-up data:
 
 - The whole flow with practice accounts: lots arrive in demo groups, photos and captions are checked against your list, the card asks, and your answer is recorded.
 - Your list: series, specific characters, look-alikes to ignore, how sure Dibs must be before it interrupts you. Import and export as a file to share with friends.
+- Budgets: in a practice sale, a certain match at a price within its budget is answered without a card. The second practice seller numbers their items (`212- 450`), so the item-number reading can be seen there too.
 - Several linked accounts at once, each listening or not.
 - Per-group settings: which groups to watch, the claim word for each, the words other buyers use.
 - An activity log of every prompt, answer, send and forward, per account.
@@ -41,7 +57,7 @@ Built, and so far only partly tried for real:
 
 - **Linking a WhatsApp account.** "Link with a QR code" shows a code from WhatsApp, and scanning it with the phone (Linked devices, Link a device) adds the account as a tab. It has been done once with a real account: the account linked, its groups were listed, and a photo posted in a watched group came up as a prompt. The automated tests use a stand-in connection (`tests/core/baileys-transport.test.ts`).
 - **Reading groups.** A linked account reads only the groups you switch on under Groups, and every group starts switched off. Photos posted in those groups from then on go to the service chosen in Settings, with your key. Earlier messages, other chats and groups that are off are never downloaded or sent anywhere. The photos that are read stay in that account's folder on this computer, so the feed is still there the next time Dibs is opened. A photo is deleted when you clear the feed, when newer ones push it out, or when you remove the account. Photos posted while Dibs was closed are not fetched afterwards.
-- **Posting.** A linked WhatsApp account starts in practice, where nothing is posted. Under Settings, each account has a Practice / Live choice; in Live, pressing Send on a prompt posts your reply to that item in the group. The automated tests post through a stand-in connection. A reply has not yet been posted to a real group from Dibs, so make the first one where a stray "Sold" does no harm.
+- **Posting.** A linked WhatsApp account starts in practice, where nothing is posted. Under Settings, each account has a Practice / Live choice; in Live, pressing Send on a prompt posts your reply to that item in the group, and so does a figure within a budget you set. A reply within budget has not yet been posted to a real group, and the item-number reading is built from two real captions (`457- 250`, `458- 250`), so run a sale in practice with your budgets first and read the activity log. The automated tests post through a stand-in connection. A reply has not yet been posted to a real group from Dibs, so make the first one where a stray "Sold" does no harm.
 - **Forwarding.** Tested through the stand-in connection only. In practice nothing is forwarded; in Live, pressing the forward button sends the photo to the people ticked. No photo has been forwarded to a real number from Dibs yet, so try the first one on a friend who will tell you what arrived.
 - **Profile pictures.** Groups, your own account and the people you can forward to show their WhatsApp profile picture. A picture is asked for the first time its badge is on screen, one at a time, and kept in that account's folder for a week before it is checked again. It comes from WhatsApp's own servers and goes nowhere else. Someone with no picture, or who hides it from you, keeps their initials. Looking at a picture sends nothing to the group or the person.
 - **Contacts.** When a WhatsApp account connects, Dibs asks WhatsApp for the contacts saved on the phone: names and numbers, nothing else. They are kept in that account's folder on this computer, used only for the search when you forward, and never sent to the service that recognises photos or anywhere else. This is built from how the WhatsApp connection library reports contacts and tested with a stand-in.
@@ -123,12 +139,13 @@ A key is encrypted with the system keychain and stored in the app's data folder:
 
 - Reading and sending are separate halves of the WhatsApp connection. The part that watches groups cannot send. Two pieces hold the sending half: the one that posts a claim and the one that forwards a photo.
 - A real WhatsApp account can post only while it is set to Live in Settings. In practice the connection itself refuses to send. Starting the app with `DIBS_WHATSAPP_SEND=0` removes the Live choice for every real account.
-- A send needs a one-use approval that only pressing Send (or Enter in the reply box) can create. It carries the exact text you saw, is tied to one item on one account, and expires with the prompt.
+- A send needs a one-use approval. Two things can create one: pressing Send (or Enter in the reply box), and a budget you set. The first carries the exact text you saw, is tied to one item on one account, and expires with the prompt. The second is made only for a photo that has just been checked, by the rule in `src/core/budget.ts`, and is logged with what was within which budget.
+- With no budget set, nothing is ever posted without your press. With one, what Dibs can commit you to is bounded by the series' budget for each figure and by the daily claim limit.
 - Switching an account's listening off closes whatever it was asking, so a stale card cannot be answered.
 - Before sending, Dibs checks again that the item is still there and unclaimed, and that the daily limit has not been reached.
 - Every account starts in practice mode, where saying yes is recorded and nothing is sent.
 - A forward happens only when you tick people and press the forward button. A window can only name people from the account's contacts or the list in Settings, so a photo cannot go to a number from nowhere. It goes to at most five people at a time, to each person once per photo, and at most 40 times a day. If WhatsApp gives no clear answer about a forward, Dibs does not send it again; check the chat.
-- A test fails if any other file starts calling the send, forward or approve functions (`tests/core/send-path.test.ts`).
+- A test fails if any other file starts calling the send, forward, approve or budget functions (`tests/core/send-path.test.ts`).
 
 ## Layout
 
@@ -150,7 +167,7 @@ Settings for development: `DIBS_USER_DATA` (data folder), `DIBS_PRACTICE_SPEED` 
 In the app's data folder (`DIBS_USER_DATA` if set):
 
 ```
-interests.json        what you collect
+interests.json        what you collect, and your budgets
 settings.json         prompts, limits, the order of the services and a model for each, people added by hand to forward to
 vision-key*.bin       the API keys, encrypted, one file per service
 accounts.json         which accounts are linked and whether each is listening

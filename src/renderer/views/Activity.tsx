@@ -8,6 +8,7 @@ const LABEL: Record<AuditType, string> = {
   'prompt-expired': 'Timed out',
   'prompt-withdrawn': 'Closed',
   approved: 'You said yes',
+  'within-budget': 'Within budget',
   sent: 'Sent',
   'practice-claim': 'Practice',
   'send-failed': 'Failed',

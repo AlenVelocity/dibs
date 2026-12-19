@@ -366,15 +366,20 @@ export function demoScenario(run: number, groups: GroupInfo[] = DEMO_GROUPS): Sc
   const bazaar = groups[0]!;
   const market = groups[1] ?? bazaar;
   const id = (key: string) => `demo-${run}-${key}`;
-  const post = (atMs: number, group: GroupInfo, senderId: string, key: string): ScenarioStep => ({
-    atMs,
-    type: 'item',
-    groupId: group.id,
-    messageId: id(key),
-    senderId,
-    image: key,
-    caption: DEMO_PRICES[key] ?? DEMO_PHOTOS.find((photo) => photo.key === key)?.caption,
-  });
+  // The second seller numbers their items, as many do: "212- 450" is item 212 at 450.
+  let itemNo = 211;
+  const post = (atMs: number, group: GroupInfo, senderId: string, key: string): ScenarioStep => {
+    const price = DEMO_PRICES[key] ?? DEMO_PHOTOS.find((photo) => photo.key === key)?.caption;
+    return {
+      atMs,
+      type: 'item',
+      groupId: group.id,
+      messageId: id(key),
+      senderId,
+      image: key,
+      caption: price && senderId === 'seller-okoro' ? `${(itemNo += 1)}- ${price}` : price,
+    };
+  };
   return [
     post(0, bazaar, 'seller-mina', 'cloud'),
     post(1500, bazaar, 'seller-mina', 'tanjiro'),

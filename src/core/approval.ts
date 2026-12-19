@@ -5,6 +5,7 @@ import {
   refKey,
   type AuditLog,
   type Availability,
+  type ClaimedBy,
   type ClaimOutcome,
   type MessageRef,
   type PromptView,
@@ -15,14 +16,18 @@ import {
  * The only path from "a figure was spotted" to "a reply was posted".
  *
  *   ApprovalGate  owns the open prompts and is the only thing that can mint an
- *                 Approval, which it does only in approveFromUser().
+ *                 Approval. It does so in two places: approveFromUser(), for
+ *                 the person's own press, and approveWithinBudget(), for a
+ *                 budget the person set beforehand.
  *   Approval      is single-use, bound to one message, and carries the exact
- *                 text the person chose to send.
+ *                 text to send and which of the two it came from.
  *   ClaimService  is the only holder of the transport's send half, and it will
  *                 not send without a genuine, unused Approval.
  *
- * Nothing else in the app can post to a group, so a bug in spotting or
- * prompting can show a wrong prompt but cannot claim anything.
+ * Nothing else in the app can post to a group. Without a budget, a bug in
+ * spotting or prompting can show a wrong prompt but cannot claim anything.
+ * With one, the rule in budget.ts decides, and what it may claim is bounded by
+ * the budget, the daily claim limit and the checks ClaimService makes itself.
  */
 
 const MINT = Symbol('approval-mint');
@@ -32,15 +37,17 @@ export class Approval {
   readonly promptId: string;
   readonly itemId: string;
   readonly ref: MessageRef;
-  /** Exactly what the person chose to reply. */
+  /** Exactly what is replied: what the person chose, or the claim their budget allows. */
   readonly text: string;
+  readonly by: ClaimedBy;
 
-  constructor(mint: symbol, prompt: OpenPrompt, text: string) {
-    if (mint !== MINT) throw new Error('Approvals can only be created by ApprovalGate.approveFromUser().');
+  constructor(mint: symbol, prompt: Pick<OpenPrompt, 'id' | 'itemId' | 'ref'>, text: string, by: ClaimedBy) {
+    if (mint !== MINT) throw new Error('Approvals can only be created by ApprovalGate.');
     this.promptId = prompt.id;
     this.itemId = prompt.itemId;
     this.ref = { ...prompt.ref };
     this.text = text;
+    this.by = by;
     genuine.add(this);
     Object.freeze(this);
   }
@@ -152,7 +159,24 @@ export class ApprovalGate {
       return { ok: false, reason: 'prompt-expired', itemId: prompt.itemId };
     }
     this.log('approved', prompt, `You chose to reply "${reply}".`);
-    return { ok: true, approval: new Approval(MINT, prompt, reply) };
+    return { ok: true, approval: new Approval(MINT, prompt, reply, 'you') };
+  }
+
+  /**
+   * Call this only for a figure the rule in budget.ts found within a budget
+   * the person set. No prompt is shown: the budget is their answer, given
+   * beforehand. `why` says what was within budget, for the activity log.
+   * Returns null, and so sends nothing, if the reply is not usable.
+   */
+  approveWithinBudget(item: { id: string; ref: MessageRef }, text: string, why: string): Approval | null {
+    const reply = cleanClaimText(text);
+    if (!reply || reply.length > MAX_CLAIM_LENGTH) return null;
+    // A question already open about the same item is closed: it gets one reply.
+    this.withdraw(item.id, 'It was within your budget, so Dibs replied without asking.');
+    this.counter += 1;
+    const standing = { id: `b${this.now().toString(36)}-${this.counter}`, itemId: item.id, ref: { ...item.ref } };
+    this.audit.append({ at: this.now(), type: 'within-budget', itemId: item.id, groupId: item.ref.groupId, detail: `${why}. Replying "${reply}" without asking.` });
+    return new Approval(MINT, standing, reply, 'budget');
   }
 
   private take(promptId: string): OpenPrompt | null {
@@ -252,10 +276,10 @@ export class ClaimService {
     }
 
     this.answered.add(key);
-    const { text } = approval;
+    const { text, by } = approval;
 
     if (this.context.mode() !== 'live') {
-      const outcome: ClaimOutcome = { kind: 'practice', at: this.now(), text };
+      const outcome: ClaimOutcome = { kind: 'practice', at: this.now(), text, by };
       this.log(approval, 'practice-claim', `Practice mode: would have replied "${text}". Nothing was sent.`);
       return outcome;
     }
@@ -264,7 +288,7 @@ export class ClaimService {
     try {
       const sent = await withTimeout(this.sender.sendQuotedText(ref, text), this.sendTimeoutMs);
       this.log(approval, 'sent', `Replied "${text}" to the item.`);
-      return { kind: 'sent', at: this.now(), text, sentMessageId: sent.messageId };
+      return { kind: 'sent', at: this.now(), text, sentMessageId: sent.messageId, by };
     } catch (error) {
       // No retry: the reply may have gone through, and a second one would look like spam.
       const message = error instanceof Error ? error.message : String(error);

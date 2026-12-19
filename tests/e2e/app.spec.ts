@@ -797,3 +797,76 @@ test('the feed is kept between launches, with its photos, and an older photo can
     await third.app.close();
   }
 });
+
+test('budgets: a certain match at a price within budget is answered without a card', async () => {
+  const { app, main, card, userData } = await launch();
+  try {
+    await addPack(main);
+    const saved = () => json(userData, 'interests.json')?.interests.find((interest: { id: string }) => interest.id === 'ff7');
+
+    // Each series has its budget in its row. Enter saves one and moves to the next, so they are typed in a run.
+    const pause = main.getByRole('switch', { name: /by itself within a budget/ });
+    await expect(pause).toBeChecked();
+    await expect(main.locator('.interests > .setting')).toContainText('Type a budget beside a series.');
+    await shot(main, '22-budgets-none');
+    await main.getByLabel('Budget for Final Fantasy VII', { exact: true }).fill('650');
+    await main.getByLabel('Budget for Final Fantasy VII', { exact: true }).press('Enter');
+    await expect(main.getByLabel('Budget for Final Fantasy VIII', { exact: true })).toBeFocused();
+    await main.keyboard.type('1,200');
+    await main.keyboard.press('ArrowUp');
+    await expect(main.getByLabel('Budget for Final Fantasy VII', { exact: true })).toBeFocused();
+    await expect(main.getByLabel('Budget for Final Fantasy VIII', { exact: true })).toHaveValue('1200');
+    await expect.poll(() => saved()?.budget).toBe(650);
+    await expect.poll(() => json(userData, 'interests.json')?.interests.find((interest: { id: string }) => interest.id === 'ff8')?.budget).toBe(1200);
+    await expect(main.locator('.interests > .setting')).toContainText('Only when Dibs is certain');
+    await shot(main, '22b-budgets');
+    // Opening a series shows nothing about budgets: no box per character.
+    await main.getByRole('button', { name: /^Final Fantasy VII\b(?!I)/ }).click();
+    await expect(main.locator('.interest-body').getByLabel(/Budget/)).toHaveCount(0);
+    await shot(main, '22c-series-open');
+    await main.getByRole('button', { name: /^Final Fantasy VII\b(?!I)/ }).click();
+
+    await link(main, ALEX);
+    await main.getByRole('button', { name: 'Run a practice lot' }).click();
+
+    // Cloud Strife at 650 is certain and within 650: answered at once, in practice, and never asked about.
+    const cloud = main.locator('.tile', { hasText: /^650.*Cloud Strife/ });
+    await expect(cloud.locator('.flag')).toHaveText('Practice');
+    // The first thing the card asks about is the next wanted figure, which has no budget.
+    await expect(heading(card)).toHaveText('Pikachu');
+    await cloud.click();
+    const detail = main.locator('.detail');
+    await expect(detail).toContainText('It was within your budget, so Dibs would have replied “Sold” without asking; nothing was sent.');
+    await expect(detail.getByRole('button', { name: 'Reply to this photo' })).toHaveCount(0);
+
+    // Sephiroth at 700 is over the 650 for the series, so it is asked about like anything else.
+    await expect(main.locator('.tile', { hasText: 'Sephiroth' })).toHaveCount(1);
+    await expect(main.locator('.tile', { hasText: 'Sephiroth' }).locator('.flag')).not.toHaveText('Practice');
+
+    // The second seller numbers their items. "212- 450" is item 212 at 450, and 450 is what the sticker says.
+    await expect(main.locator('.tile')).toHaveCount(15);
+    const link212 = main.locator('.tile').filter({ has: main.locator('.tile-name', { hasText: /^Link$/ }) });
+    await expect(link212.locator('.sticker')).toHaveText('450');
+    await link212.click();
+    await expect(detail).toContainText('212- 450');
+    await expect(detail).toContainText('Item 212, price 450');
+    await shot(main, '23-item-number');
+    await cloud.click();
+    await shot(main, '23b-within-budget');
+
+    await nav(main, 'Activity');
+    const log = main.locator('.log');
+    await expect(log).toContainText('Within budget');
+    await expect(log).toContainText('Cloud Strife at 650 (budget 650). Replying "Sold" without asking.');
+    await shot(main, '24-budget-activity');
+
+    // One switch pauses every budget and keeps the numbers.
+    await nav(main, 'What you collect');
+    await pause.uncheck();
+    await expect.poll(() => json(userData, 'interests.json')?.budgetsOn).toBe(false);
+    expect(saved()?.budget).toBe(650);
+    await shot(main, '25-budgets-paused');
+  } finally {
+    await app.close();
+  }
+});

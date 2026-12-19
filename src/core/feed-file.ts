@@ -25,8 +25,9 @@ const FigureSchema = z.object({
 });
 
 const ClaimSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('sent'), at: z.number(), text: z.string(), sentMessageId: z.string() }),
-  z.object({ kind: z.literal('practice'), at: z.number(), text: z.string() }),
+  // A reply kept by an earlier build was always the person's own.
+  z.object({ kind: z.literal('sent'), at: z.number(), text: z.string(), sentMessageId: z.string(), by: z.enum(['you', 'budget']).default('you') }),
+  z.object({ kind: z.literal('practice'), at: z.number(), text: z.string(), by: z.enum(['you', 'budget']).default('you') }),
   z.object({ kind: z.literal('failed'), at: z.number(), message: z.string() }),
   z.object({ kind: z.literal('refused'), at: z.number(), reason: z.enum(Object.keys(REFUSAL_TEXT) as [RefusalReason, ...RefusalReason[]]) }),
 ]);
@@ -47,6 +48,9 @@ const ItemSchema = z.object({
     mode: z.enum(['single', 'each', 'set', 'unclear']),
     prices: z.array(z.number()),
     total: z.number().nullable(),
+    // Feeds kept by an earlier build have neither. Their prices were read without them.
+    itemNo: z.number().nullable().default(null),
+    sure: z.boolean().default(false),
     caption: z.string().nullable(),
   }),
   best: BestSchema.nullable(),

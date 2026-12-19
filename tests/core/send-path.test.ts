@@ -41,6 +41,14 @@ describe('who is allowed to send', () => {
     expect(filesMentioning('userForwards').filter((path) => !path.startsWith('main/'))).toEqual(['core/compose.ts']);
   });
 
+  it('only the wiring replies within a budget, and only the engine is given the way to ask for it', () => {
+    expect(filesMentioning('approveWithinBudget')).toEqual(['core/approval.ts', 'core/compose.ts']);
+    expect(filesMentioning('claimWithinBudget')).toEqual(['core/compose.ts']);
+    expect(filesMentioning('onWithinBudget')).toEqual(['core/compose.ts', 'core/engine.ts']);
+    // The rule itself is called in one place, for a photo that has just been checked.
+    expect(filesMentioning('withinBudget(')).toEqual(['core/budget.ts', 'core/engine.ts']);
+  });
+
   it('only the wiring calls approveFromUser, and only the main process calls userApproves', () => {
     expect(filesMentioning('approveFromUser')).toEqual(['core/approval.ts', 'core/compose.ts']);
     expect(filesMentioning('userApproves').filter((path) => !path.startsWith('main/'))).toEqual(['core/compose.ts']);

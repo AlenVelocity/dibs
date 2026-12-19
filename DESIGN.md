@@ -55,6 +55,10 @@ Controls end at one right edge. Number boxes are all the same width with the uni
 - Three photo frames, marked wanted, gone and plain, stand in where there is nothing to show yet: beside the title on the first screen and above an empty feed or activity list. They lie a little crooked, like photos put down by hand.
 - What was sent carries the red sold dot in the activity list, and a practice reply the hollow one, as on the feed tiles.
 
+**Budgets:** a budget belongs to a series, and it is typed in the series' own row of the list, in one column, so setting ten of them is ten numbers and nine presses of Enter with nothing to open. Characters have no budget of their own. A box with no budget is quiet (no fill, a faint edge) so the series that do have one can be read down the column. The box takes a typed number and is saved when you leave it, never while typing, so 500 is never 5 on the way. Enter and the down arrow move to the next series, the up arrow to the one before. One switch directly under the list turns replying within budget off and keeps the numbers; its small print is the whole rule in one sentence. A reply that went out within budget looks like any other of yours in the feed: the red sold dot and "Yours". Its details say it went without asking, the activity log has a "Within budget" line with the price and the budget, and the computer's own notification says what was just claimed, since no card came up. When a budget applied and Dibs asked anyway, the details say why in one line.
+
+**Item numbers:** the sticker on a photo is the price and only the price. When the caption began with the seller's item number, the details add one line, "Item 457, price 250", so it is plain which number was taken for which.
+
 **Replying later:** a photo that is still open can be answered from its details in the feed, after a skip or with no prompt at all. It opens the same reply box and goes through the same approval as a prompt; one photo still gets one reply, ever.
 
 **The card:** the window is the card, and the card takes the shape of its photo: a square photo fills the full width, a tall one makes the card narrower, a wide one makes it shorter. There is never a band beside the photo. Only a photo more extreme than the card can follow is trimmed. Under it are as few words as will do: who it is, then one muted line with what it is from and which group. With several figures the ones on your list are the name, with their numbers and prices, and the photo shows the rest. The reply box has no caption. The time left is the bar under the photo, not a number. Practice is one word on the photo and a hollow Send, like the hollow dot a practice reply leaves in the feed.
@@ -71,5 +75,6 @@ Controls end at one right edge. Number boxes are all the same width with the uni
 - No coloured dot beside each account for its state. A paused account says "paused" in its tab, and the switch shows the rest.
 - No left-accent callout boxes: a notice is a dashed outline, like a cut line.
 - The reply is a text box, so the suggestion can be changed. There is no one-click claim button.
+- No "auto-buy" mode or master toggle that claims on a hunch. The only thing that replies unasked is a number you typed against a series.
 - No centred hero for the first screen and no centred empty states: they start at the left like every other page.
 - No radio lists or dropdowns for the choices that have a picture (appearance, match level), and no dropdown of model ids: nobody should need to know what a model is called to pick one.

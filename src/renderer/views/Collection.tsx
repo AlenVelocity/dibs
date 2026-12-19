@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   addStarterPack,
   describeProblem,
+  hasBudgets,
   normalize,
   STARTER_PACKS,
   type Interest,
@@ -9,7 +10,7 @@ import {
 } from '../../core/interests.ts';
 import type { AppState } from '../../shared/api.ts';
 import { Studs } from '../components.tsx';
-import { ListCommit, TextCommit } from '../fields.tsx';
+import { BudgetCommit, ListCommit, TextCommit } from '../fields.tsx';
 import { dibs } from '../state.ts';
 
 const LEVELS: { value: Profile['promptAt']; label: string }[] = [
@@ -158,7 +159,7 @@ export function Collection({ state }: { state: AppState }) {
     const id = `own-${Date.now().toString(36)}`;
     commit({
       ...draft,
-      interests: [...draft.interests, { id, name: 'New series', aliases: [], enabled: true, scope: 'any', characters: [], notes: '' }],
+      interests: [...draft.interests, { id, name: 'New series', aliases: [], enabled: true, scope: 'any', characters: [], notes: '', budget: null }],
     });
     setOpenId(id);
   };
@@ -170,6 +171,16 @@ export function Collection({ state }: { state: AppState }) {
       commit({ ...draft, lookalikes: [...draft.lookalikes, label] });
     }
     setNewLookalike('');
+  };
+
+  /** From one series' budget to the next one down or up the list, so they can be typed in a run. */
+  const stepBudget = (from: string, by: 1 | -1): boolean => {
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('input[data-budget-of]')];
+    const at = boxes.findIndex((box) => box.dataset.budgetOf === from);
+    const next = at < 0 ? undefined : boxes[at + by];
+    if (!next) return false;
+    next.focus();
+    return true;
   };
 
   const packs = STARTER_PACKS.filter((pack) => pack.interests.some((entry) => !draft.interests.some((mine) => mine.id === entry.id)));
@@ -213,7 +224,10 @@ export function Collection({ state }: { state: AppState }) {
             <p>Start from a pack and trim it, or add a series of your own.</p>
           </div>
         ) : (
-          <div>
+          <div className={draft.budgetsOn ? 'interests' : 'interests is-paused'}>
+            <div className="interest-cols" aria-hidden="true">
+              <span>Budget</span>
+            </div>
             {draft.interests.map((interest) => {
               const open = openId === interest.id;
               return (
@@ -226,6 +240,14 @@ export function Collection({ state }: { state: AppState }) {
                       <strong>{interest.name || 'Unnamed series'}</strong>
                       <span>{summary(interest)}</span>
                     </button>
+                    <BudgetCommit
+                      value={interest.budget}
+                      onCommit={(budget) => setInterest(interest.id, { ...interest, budget })}
+                      onStep={(by) => stepBudget(interest.id, by)}
+                      placeholder="None"
+                      aria-label={`Budget for ${interest.name || 'this series'}`}
+                      data-budget-of={interest.id}
+                    />
                     <input
                       type="checkbox"
                       className="switch"
@@ -244,6 +266,26 @@ export function Collection({ state }: { state: AppState }) {
                 </div>
               );
             })}
+            <div className="setting">
+              <div className="setting-label">
+                <label htmlFor="budgets-on">Reply “Sold” by itself within a budget</label>
+                <small>
+                  {hasBudgets(draft)
+                    ? `Only when Dibs is certain and the caption is a clear price at or under the series’ budget. At most ${state.settings.limits.maxClaimsPerDay} a day. Off keeps the numbers.`
+                    : 'Type a budget beside a series. With none, Dibs asks about everything.'}
+                </small>
+              </div>
+              <div className="setting-control">
+                <input
+                  id="budgets-on"
+                  type="checkbox"
+                  role="switch"
+                  className="switch"
+                  checked={draft.budgetsOn}
+                  onChange={(event) => commit({ ...draft, budgetsOn: event.target.checked })}
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -309,7 +351,7 @@ export function Collection({ state }: { state: AppState }) {
 
         <div className="section">
           <h2>Share your list</h2>
-          <p>Save it as a file for a friend, or add one they sent. Adding never replaces your own entries.</p>
+          <p>Save it as a file for a friend, or add one they sent. Adding never replaces your own entries, and budgets are not shared.</p>
           <div className="row">
             <button
               type="button"

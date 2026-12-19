@@ -1,4 +1,5 @@
 import type { ApprovalGate } from './approval.ts';
+import { withinBudget, type BudgetClaim } from './budget.ts';
 import type { Classifier } from './classifier.ts';
 import { decide } from './decide.ts';
 import { enabledInterests, type Profile } from './interests.ts';
@@ -55,6 +56,12 @@ export interface EngineOptions {
   now?: () => number;
   onChange?: () => void;
   onPrompt?: (prompt: PromptView, item: ItemView) => void;
+  /**
+   * A figure is within a budget the person set, so the reply can go without
+   * asking. The engine cannot send: whoever is given this does. Without it,
+   * budgets do nothing and everything is asked about.
+   */
+  onWithinBudget?: (item: ItemView, claim: BudgetClaim) => Promise<void>;
 }
 
 export interface EngineSnapshot {
@@ -83,6 +90,10 @@ export class Engine {
   private readonly pending = new Set<Promise<void>>();
   /** Claims for numbered figures that arrived before the photo was checked. */
   private readonly early = new Map<string, { numbers: number[]; by: 'me' | 'other' }[]>();
+  /** The item number each seller last typed, for the ones who number their items. */
+  private readonly lastItemNo = new Map<string, number>();
+  /** For each photo, the seller's item number before it. A caption is read against that every time. */
+  private readonly numberedAfter = new Map<string, number | null>();
 
   constructor(options: EngineOptions) {
     this.options = options;
@@ -143,7 +154,7 @@ export class Engine {
     this.changed();
   }
 
-  /** Resolves once every photo received so far has been checked. For tests. */
+  /** Resolves once every photo received so far has been checked, and any reply within budget has gone. For tests. */
   async settled(): Promise<void> {
     while (this.pending.size > 0) await Promise.all([...this.pending]);
   }
@@ -169,7 +180,7 @@ export class Engine {
     const oldestFirst = [...saved].reverse().sort((a, b) => a.timestamp - b.timestamp);
     for (const kept of oldestFirst) {
       if (this.items.has(kept.id)) continue;
-      const item: ItemView = { ...kept, earlier: true };
+      const item: ItemView = { ...kept, figures: kept.figures.map((figure) => ({ ...figure })), earlier: true };
       if (item.promptState === 'open') {
         item.promptState = 'withdrawn';
         item.note = CLOSED_UNANSWERED;
@@ -180,6 +191,13 @@ export class Engine {
       }
       this.items.set(item.id, item);
       const seller = `${item.ref.groupId}|${item.ref.senderId}`;
+      // The caption is read again, so a photo kept by an older Dibs, which took the seller's
+      // item number for the price, shows the right price. Nothing is replied to from here.
+      const after = this.lastItemNo.get(seller) ?? null;
+      this.numberedAfter.set(item.id, after);
+      item.sale = parseSale(item.sale.caption, Math.max(1, item.figures.length), item.sale.mode === 'unclear' ? undefined : item.sale.mode, { after });
+      for (const [index, figure] of item.figures.entries()) figure.price = priceAt(item.sale, index);
+      if (item.sale.itemNo !== null) this.lastItemNo.set(seller, item.sale.itemNo);
       const last = this.lastInLot.get(seller);
       if (!last || item.timestamp >= last.at) this.lastInLot.set(seller, { lotId: item.lotId, at: item.timestamp });
     }
@@ -196,6 +214,8 @@ export class Engine {
     this.items.clear();
     this.early.clear();
     this.lastInLot.clear();
+    this.lastItemNo.clear();
+    this.numberedAfter.clear();
     this.changed();
   }
 
@@ -204,6 +224,21 @@ export class Engine {
     const expired = this.options.gate.sweep();
     for (const prompt of expired) this.setPromptState(prompt.itemId, 'expired');
     if (expired.length > 0) this.changed();
+  }
+
+  /**
+   * A reply within budget was not posted after all, for example because the
+   * day's limit was reached. If the photo is still up, the person is asked
+   * instead, so it is not passed over in silence.
+   */
+  noteBudgetRefused(itemId: string, outcome: Extract<ClaimOutcome, { kind: 'refused' }>): void {
+    const item = this.items.get(itemId);
+    if (!item) return;
+    item.claim = outcome;
+    item.note = `It was within your budget, but Dibs did not reply. ${REFUSAL_TEXT[outcome.reason]}`;
+    const group = this.options.settings().groups[item.ref.groupId];
+    if (this.listening && item.availability === 'open' && group?.watching) this.openPrompt(item, group.claimText);
+    this.changed();
   }
 
   /** The photo went to a friend, or would have in practice. */
@@ -288,6 +323,12 @@ export class Engine {
     const id = refKey(event.ref);
     if (this.items.has(id)) return;
 
+    const seller = `${event.ref.groupId}|${event.ref.senderId}`;
+    const after = this.lastItemNo.get(seller) ?? null;
+    this.numberedAfter.set(id, after);
+    const sale = parseSale(event.caption, 1, undefined, { after });
+    if (sale.itemNo !== null) this.lastItemNo.set(seller, sale.itemNo);
+
     const item: ItemView = {
       id,
       ref: { ...event.ref },
@@ -299,7 +340,7 @@ export class Engine {
       identified: null,
       figures: [],
       numbered: false,
-      sale: parseSale(event.caption, 1),
+      sale,
       best: null,
       note: null,
       availability: 'open',
@@ -342,7 +383,7 @@ export class Engine {
       item.best = decision.best;
       item.identified = describeVerdict(verdict);
       item.numbered = verdict.numbered;
-      item.sale = parseSale(item.sale.caption, verdict.figures.length, verdict.sale);
+      item.sale = parseSale(item.sale.caption, verdict.figures.length, verdict.sale, this.captionContext(item.id));
       item.figures = verdict.figures.map((figure, index) => ({
         number: figure.number,
         crossedOut: figure.crossedOut,
@@ -365,11 +406,22 @@ export class Engine {
       }
 
       const group = this.options.settings().groups[item.ref.groupId];
-      // A photo that finishes checking after listening was switched off does not ask.
+      // A photo that finishes checking after listening was switched off does not ask, and is not replied to.
       if (this.listening && item.availability === 'open' && wantedFigures(item.figures).length > 0 && group?.watching) {
-        const prompt = this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, group.claimText));
-        item.promptState = 'open';
-        this.options.onPrompt?.(prompt, item);
+        // A budget is looked at once, here. A caption the seller edits later only changes what is asked.
+        // The list is read again, so a budget changed or paused while the photo was being checked counts.
+        const budget = this.options.onWithinBudget ? withinBudget(item, this.options.profile(), group.claimText) : { claim: null, why: null };
+        if (budget.claim) {
+          // The budget is the answer, so there is no question. Whoever holds the send half replies.
+          item.promptState = 'approved';
+          const reply = this.options.onWithinBudget!(item, budget.claim)
+            .catch(() => undefined)
+            .finally(() => this.pending.delete(reply));
+          this.pending.add(reply);
+        } else {
+          if (budget.why) item.note = budget.why;
+          this.openPrompt(item, group.claimText);
+        }
       }
       this.noteLoss(item);
     }
@@ -403,6 +455,17 @@ export class Engine {
     }
     if (by === 'me') this.markGone(id, 'claimed-by-me', 'You claimed it from another device.');
     else this.markGone(id, 'claimed-by-other', 'Someone else claimed it first.');
+  }
+
+  /** Asks about a photo: opens the question and lets the app know, so the card comes up. */
+  private openPrompt(item: ItemView, claimWord: string): void {
+    const prompt = this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, claimWord));
+    item.promptState = 'open';
+    this.options.onPrompt?.(prompt, item);
+  }
+
+  private captionContext(itemId: string): { after: number | null } {
+    return { after: this.numberedAfter.get(itemId) ?? null };
   }
 
   /** Marks numbered figures as taken. Returns false when nothing changed. */
@@ -453,7 +516,7 @@ export class Engine {
   private reprice(id: string, caption: string, claimWord: string): void {
     const item = this.items.get(id);
     if (!item) return;
-    item.sale = parseSale(caption, Math.max(1, item.figures.length), item.sale.mode === 'unclear' ? undefined : item.sale.mode);
+    item.sale = parseSale(caption, Math.max(1, item.figures.length), item.sale.mode === 'unclear' ? undefined : item.sale.mode, this.captionContext(id));
     for (const [index, figure] of item.figures.entries()) figure.price = priceAt(item.sale, index);
     if (item.promptState === 'open') this.options.gate.suggest(id, suggestClaim(item.figures, item.sale, claimWord));
     this.changed();
@@ -489,7 +552,9 @@ export class Engine {
     if (this.items.size <= MAX_ITEMS) return;
     const oldest = [...this.items.values()].sort((a, b) => a.timestamp - b.timestamp);
     for (const item of oldest.slice(0, this.items.size - MAX_ITEMS)) {
-      if (item.promptState !== 'open') this.items.delete(item.id);
+      if (item.promptState === 'open') continue;
+      this.items.delete(item.id);
+      this.numberedAfter.delete(item.id);
     }
   }
 

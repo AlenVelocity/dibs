@@ -8,6 +8,12 @@ import { z } from 'zod';
 
 const text = (max: number) => z.string().trim().max(max);
 
+/**
+ * The most the person will pay for something without being asked first, in
+ * the numbers sellers type. With none set, Dibs always asks.
+ */
+const budget = z.number().int().min(1).max(10_000_000).nullable().default(null);
+
 export const CharacterSchema = z.object({
   name: text(80).min(1),
   /** How to recognise the figure: outfit, colours, accessories. */
@@ -24,6 +30,8 @@ export const InterestSchema = z
     scope: z.enum(['any', 'listed']).default('any'),
     characters: z.array(CharacterSchema).max(60).default([]),
     notes: text(400).default(''),
+    /** A budget for anything from this series. */
+    budget,
   })
   .refine((interest) => interest.scope === 'any' || interest.characters.length > 0, {
     message: 'Add at least one character, or switch to "any character".',
@@ -40,6 +48,8 @@ export const ProfileSchema = z
     lookalikes: z.array(text(80).min(1)).max(60),
     /** The lowest confidence that interrupts with a prompt. */
     promptAt: z.enum(PROMPT_AT),
+    /** Off pauses every budget at once without losing them, so Dibs asks about everything again. */
+    budgetsOn: z.boolean().default(true),
   })
   .refine((profile) => new Set(profile.interests.map((i) => i.id)).size === profile.interests.length, {
     message: 'Two interests share the same id.',
@@ -55,6 +65,7 @@ export const emptyProfile = (): Profile => ({
   interests: [],
   lookalikes: [],
   promptAt: 'likely',
+  budgetsOn: true,
 });
 
 export const normalize = (value: string): string =>
@@ -86,6 +97,28 @@ export function isListedCharacter(interest: Interest, character: string | null):
     return name === wanted || name.includes(wanted) || wanted.includes(name);
   });
 }
+
+/**
+ * The most to pay for a figure from this series without asking. Null when the
+ * series has no budget, is not being looked for, or budgets are paused.
+ */
+export function budgetFor(profile: Profile, interestId: string): number | null {
+  if (!profile.budgetsOn) return null;
+  return enabledInterests(profile).find((candidate) => candidate.id === interestId)?.budget ?? null;
+}
+
+/** True when a budget is set on a series that is being looked for, paused or not. */
+export const hasBudgets = (profile: Profile): boolean => enabledInterests(profile).some((interest) => interest.budget !== null);
+
+/**
+ * The same list with no budgets. A budget lets Dibs commit to buying, so it
+ * never travels in a shared file: each person sets their own.
+ */
+export const withoutBudgets = (profile: Profile): Profile => ({
+  ...profile,
+  budgetsOn: true,
+  interests: profile.interests.map((interest) => ({ ...interest, budget: null })),
+});
 
 /** A plain-language reason the profile cannot be saved yet, or null if it can. */
 export function describeProblem(profile: Profile): string | null {
@@ -124,6 +157,7 @@ const interest = (
   scope: 'any',
   characters: characters.map(([characterName, cues]) => ({ name: characterName, cues })),
   notes,
+  budget: null,
 });
 
 /** Ready-made sets a person can add and then edit. Nothing is added by default. */
