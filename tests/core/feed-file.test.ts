@@ -3,7 +3,7 @@ import { CLOSED_UNANSWERED, CLOSED_UNCHECKED } from '../../src/core/engine.ts';
 import { packFeed, readFeed } from '../../src/core/feed-file.ts';
 import type { ItemView } from '../../src/core/types.ts';
 import { dayTime } from '../../src/shared/when.ts';
-import { BAZAAR, harness, type Harness } from './helpers.ts';
+import { BAZAAR, harness, type Harness, replying } from './helpers.ts';
 
 /** The feed after being written to its file and read back, as it is between two launches. */
 const kept = (h: Harness): ItemView[] => readFeed(JSON.parse(JSON.stringify(packFeed(h.dibs.engine.snapshot().items))));
@@ -137,7 +137,7 @@ describe('a feed kept by an earlier build', () => {
 
   it('keeps the item number and who replied', async () => {
     const h = harness({ mode: 'practice' });
-    h.profile.interests.find((interest) => interest.id === 'pokemon')!.budget = 300;
+    replying(h.profile).interests.find((interest) => interest.id === 'pokemon')!.budget = 300;
     await h.post('pikachu', { caption: '457- 250' });
     expect(kept(h)[0]).toMatchObject({ sale: { itemNo: 457, total: 250, sure: true }, claim: { kind: 'practice', by: 'budget' } });
   });

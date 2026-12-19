@@ -1,11 +1,13 @@
-import { StrictMode, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { money } from '../core/budget.ts';
+import { repliesByItself } from '../core/interests.ts';
 import type { AccountState, AppState } from '../shared/api.ts';
 import { dibs, useAppState } from './state.ts';
 import './styles.css';
 import { Activity } from './views/Activity.tsx';
 import { Collection } from './views/Collection.tsx';
-import { Feed } from './views/Feed.tsx';
+import { Feed, type FeedFilter } from './views/Feed.tsx';
 import { Groups } from './views/Groups.tsx';
 import { LinkAccount } from './views/LinkAccount.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
@@ -22,6 +24,8 @@ const LOCAL_VIEWS = [
   ['settings', 'Settings'],
 ] as const;
 type ViewId = (typeof ACCOUNT_VIEWS)[number][0] | (typeof LOCAL_VIEWS)[number][0];
+/** The sections in the order of the rail, which is the order of ⌘1 to ⌘5. */
+const VIEW_ORDER: ViewId[] = [...ACCOUNT_VIEWS, ...LOCAL_VIEWS].map(([id]) => id);
 
 /** The tab that links another account, next to the accounts themselves. */
 const LINK = '+link';
@@ -99,10 +103,89 @@ function railFoot(state: AppState): { title: string; detail: string } {
   return { title: `${accounts.length} accounts`, detail: listening === accounts.length ? 'All listening' : `${listening} listening` };
 }
 
+/** The rail's last lines while Dibs may reply by itself: what it has spent today, and a way to stop it. */
+function ByItself({ state }: { state: AppState }) {
+  const { profile, byItself } = state;
+  const limit = profile.dayLimit;
+  if (!repliesByItself(profile) || limit === null) return null;
+  const spent = `${money(byItself.spent)} of ${money(limit)} today${byItself.practice && byItself.count > 0 ? ', practice' : ''}`;
+  const { stopped } = byItself;
+  return (
+    <span className="by-itself">
+      {stopped ? (
+        <>
+          <b>{stopped.why === 'failed' ? 'Stopped' : 'Paused by you'}</b>
+          <span className="num">{stopped.why === 'failed' ? 'A reply did not send' : spent}</span>
+          <br />
+          <button type="button" className="link" onClick={() => void dibs().resumeByItself()}>
+            {stopped.why === 'failed' ? 'Start again' : 'Reply by itself again'}
+          </button>
+        </>
+      ) : byItself.limitReached ? (
+        <>
+          <b>Asking you again</b>
+          <span className="num">{byItself.spent >= limit ? `Today’s ${money(limit)} is used up` : spent}</span>
+        </>
+      ) : (
+        <>
+          <b>Replying by itself</b>
+          <span className="num">{spent}</span>
+          <br />
+          <button type="button" className="link" onClick={() => void dibs().pauseByItself()}>
+            Pause
+          </button>
+        </>
+      )}
+    </span>
+  );
+}
+
 function App() {
   const state = useAppState();
   const [view, setView] = useState<ViewId>('feed');
   const [tab, setTab] = useState(rememberedTab);
+  const [filter, setFilter] = useState<FeedFilter>('all');
+  /** Asks What you collect for its add box, with a name typed in when a photo asked for it. */
+  const [add, setAdd] = useState<{ tick: number; text: string } | null>(null);
+  const ticks = useRef(0);
+
+  const go = (next: ViewId) => {
+    setView(next);
+    // The add box is asked for once. Coming back to the page later does not open it again.
+    if (next !== 'collection') setAdd(null);
+  };
+  const addSeries = (text = '') => {
+    ticks.current += 1;
+    setAdd({ tick: ticks.current, text });
+    setView('collection');
+  };
+
+  // ⌘1 to ⌘5 for the sections, ⌘F to find a group or a series, ⌘N to add a series. Ctrl on other computers.
+  const keys = useRef({ view, go, addSeries });
+  keys.current = { view, go, addSeries };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      const now = keys.current;
+      const section = VIEW_ORDER[Number(event.key) - 1];
+      if (section) {
+        event.preventDefault();
+        now.go(section);
+      } else if (event.key === 'n') {
+        event.preventDefault();
+        now.addSeries();
+      } else if (event.key === 'f') {
+        event.preventDefault();
+        // Series are found in the add box on What you collect. Everywhere else it is groups.
+        if (now.view === 'collection' || now.view === 'settings') return now.addSeries();
+        if (now.view !== 'groups') now.go('groups');
+        setTimeout(() => document.querySelector<HTMLInputElement>('[data-find]')?.focus(), 0);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   if (!state) return null;
 
   const pick = (next: string) => {
@@ -122,7 +205,7 @@ function App() {
   const forAccount = ACCOUNT_VIEWS.some(([id]) => id === view);
 
   const nav = ([id, label]: readonly [ViewId, string]) => (
-    <button key={id} type="button" className="nav" aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}>
+    <button key={id} type="button" className="nav" aria-current={view === id ? 'page' : undefined} onClick={() => go(id)}>
       {label}
       {id === 'feed' && asking > 0 && (
         <span className="count num" aria-label={`${asking} waiting for an answer`}>
@@ -144,6 +227,7 @@ function App() {
         <div className="rail-foot">
           <strong title={foot.title}>{foot.title}</strong>
           {foot.detail}
+          <ByItself state={state} />
         </div>
       </nav>
       {forAccount ? (
@@ -151,31 +235,41 @@ function App() {
           {state.accounts.length > 0 && <AccountBar state={state} selected={account} onPick={pick} />}
           <div className="stage-body">
             {!account ? (
-              <LinkAccount state={state} onLinked={pick} onChooseCollection={() => setView('collection')} />
+              <LinkAccount state={state} onLinked={pick} onChooseCollection={() => go('collection')} />
             ) : view === 'feed' ? (
               <Feed
                 key={account.account.id}
                 state={state}
                 account={account}
-                onChooseCollection={() => setView('collection')}
-                onChooseGroups={() => setView('groups')}
-                onOpenSettings={() => setView('settings')}
+                filter={filter}
+                onFilter={setFilter}
+                onChooseCollection={() => go('collection')}
+                onCollect={addSeries}
+                onChooseGroups={() => go('groups')}
+                onOpenSettings={() => go('settings')}
               />
             ) : view === 'groups' ? (
               <Groups key={account.account.id} account={account} />
             ) : (
-              <Activity account={account} />
+              <Activity state={state} account={account} />
             )}
           </div>
         </div>
       ) : view === 'collection' ? (
-        <Collection state={state} />
+        <Collection
+          state={state}
+          add={add}
+          onSeeByItself={() => {
+            setFilter('itself');
+            go('feed');
+          }}
+        />
       ) : (
         <SettingsView
           state={state}
           onLink={() => {
             pick(LINK);
-            setView('feed');
+            go('feed');
           }}
         />
       )}

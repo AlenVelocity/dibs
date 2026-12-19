@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -46,6 +46,8 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
 
+/** The series on What you collect. The row for Never these, under them, is not one. */
+const series = (main: Page) => main.locator('.interests').first().locator('.interest');
 const nav = (main: Page, name: string) => main.getByRole('button', { name, exact: true }).click();
 const heading = (card: Page) => card.getByRole('heading', { level: 1 });
 const reply = (card: Page) => card.getByLabel('Your reply');
@@ -80,8 +82,8 @@ async function link(main: Page, account: string) {
 
 async function addPack(main: Page) {
   await nav(main, 'What you collect');
-  await main.getByRole('button', { name: 'Add this pack' }).click();
-  await expect(main.locator('.interest')).toHaveCount(8);
+  await main.getByRole('button', { name: 'Add all 8' }).click();
+  await expect(series(main)).toHaveCount(8);
 }
 
 const json = (...path: string[]) => {
@@ -116,14 +118,29 @@ test('practice: get ready without an account, link one, edit the reply, and send
 
     // What you collect can be set up first. It belongs to this computer, not to an account.
     await main.getByRole('button', { name: 'choose what you collect' }).click();
-    await main.getByRole('button', { name: 'Add this pack' }).click();
-    await expect(main.locator('.interest')).toHaveCount(8);
+    await main.getByRole('button', { name: 'Add all 8' }).click();
+    await expect(series(main)).toHaveCount(8);
     await main.getByRole('button', { name: /^Final Fantasy VIII/ }).click();
-    await main.getByRole('radio', { name: 'Only the ones I list' }).click();
-    await expect(main.getByRole('radio', { name: 'Only the ones I list' })).toBeChecked();
-    await expect(main.getByRole('button', { name: /^Final Fantasy VIII/ })).toContainText('Only Squall Leonhart, Rinoa Heartilly, Seifer Almasy');
+    const ff8 = () => json(userData, 'interests.json')?.interests.find((i: { id: string }) => i.id === 'ff8');
+    await main.getByRole('radio', { name: 'Only these' }).click();
+    await expect(main.getByRole('radio', { name: 'Only these' })).toBeChecked();
+    // Nobody is named yet, and the row says what that means.
+    await expect(main.getByRole('button', { name: /^Final Fantasy VIII/ })).toContainText('Nobody named yet, so it never asks');
+    // Names are typed into one box. A comma or Enter finishes one.
+    await main.getByLabel('Only', { exact: true }).fill('Squall Leonhart,');
+    await main.getByLabel('Only', { exact: true }).fill('Rinoa');
+    await main.getByLabel('Only', { exact: true }).press('Enter');
+    await expect(main.getByRole('button', { name: /^Final Fantasy VIII/ })).toContainText('Only Squall Leonhart and Rinoa');
+    // Who Dibs can tell apart is kept, folded away. It does not limit what is asked about.
+    await expect(main.locator('.fold')).toContainText('3 characters');
+    await expect(main.locator('.fold')).toContainText('Squall Leonhart, Rinoa Heartilly and Seifer Almasy');
     await shot(main, '03-collection');
-    await expect.poll(() => json(userData, 'interests.json')?.interests.find((i: { id: string }) => i.id === 'ff8').scope).toBe('listed');
+    await expect.poll(() => ff8()?.want).toBe('only');
+    await expect.poll(() => ff8()?.only).toEqual(['Squall Leonhart', 'Rinoa']);
+    expect(ff8()?.characters).toHaveLength(3);
+    // Escape closes the open row.
+    await main.keyboard.press('Escape');
+    await expect(main.getByRole('button', { name: /^Final Fantasy VIII/ })).toHaveAttribute('aria-expanded', 'false');
 
     await link(main, ALEX);
     await expect(main.getByRole('heading', { name: 'Nothing has come through yet' })).toBeVisible();
@@ -263,7 +280,32 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await main.locator('.tile', { hasText: 'Gojo (Jujutsu Kaisen)' }).click();
     await expect(main.locator('.detail').getByRole('button', { name: 'Reply to this photo' })).toBeVisible();
 
+    // A wrong call becomes a rule from the photo it was wrong about. What is already ruled out is said, not added twice.
+    const detail = main.locator('.detail');
+    await detail.getByRole('button', { name: 'Not for me…' }).click();
+    await expect(detail.getByLabel('Never')).toHaveValue('Gojo (Jujutsu Kaisen)');
+    await detail.getByLabel('Never').fill('Jujutsu Kaisen');
+    await detail.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(detail.getByRole('status')).toHaveText('“Jujutsu Kaisen” is already covered by Never these.');
+    await main.locator('.tile', { hasText: 'Jack Frost' }).click();
+    await detail.getByRole('button', { name: 'Not for me…' }).click();
+    await shot(main, '08c-teach');
+    await detail.getByRole('button', { name: 'Not Jack Frost, in Shin Megami Tensei' }).click();
+    await expect(detail.getByRole('status')).toHaveText('Jack Frost is left out of Shin Megami Tensei from the next photo on.');
+    await expect.poll(() => json(userData, 'interests.json')?.interests.find((i: { id: string }) => i.id === 'smt').except).toEqual(['Jack Frost']);
+    // Something Dibs passed over can be collected from there: its name is typed into the add box.
+    await main.locator('.tile', { hasText: 'astronaut in a white suit' }).click();
+    await detail.getByRole('button', { name: 'I collect this…' }).click();
+    await expect(main.getByRole('heading', { name: 'What you collect' })).toBeVisible();
+    await expect(main.getByRole('combobox', { name: 'Add or find a series' })).toHaveValue('astronaut in a white suit');
+    await expect(main.getByRole('button', { name: /^Shin Megami Tensei/ })).toContainText('Everything except Jack Frost');
+    await main.keyboard.press('Escape');
+    await main.keyboard.press('Escape');
+    await expect(main.getByRole('combobox', { name: 'Add or find a series' })).toHaveCount(0);
+
     await nav(main, 'Activity');
+    // One line says how the day went.
+    await expect(main.locator('.today')).toContainText(/Today · 15 photos checked · \d+ asked · 0 replies sent/);
     await expect(main.locator('.log tr', { hasText: 'Practice' })).toHaveCount(3);
     await expect(main.locator('.log tr', { hasText: 'would have replied "Sold, if the set is still here"' })).toHaveCount(1);
     await expect(main.locator('.log tr', { hasText: 'would have replied "Sold 1, is the stand included?"' })).toHaveCount(1);
@@ -279,17 +321,13 @@ test('practice: get ready without an account, link one, edit the reply, and send
     const row = (name: string) => main.getByRole('group', { name, exact: true });
     const models = (name: string) => row(name).getByRole('radiogroup', { name: 'Model' });
     await expect(main.locator('.service .interest-open strong')).toHaveText(['Claude', 'OpenAI', 'Gemini']);
+    // Until there is a key anywhere, the first service waits open for one.
     await expect(row('Claude')).toContainText('No key yet');
     await expect(models('Claude').getByRole('radio')).toHaveCount(3);
     await expect(models('Claude').getByRole('radio', { name: /Fast.*Haiku 5\.5.*about \$1 per 1,000 photos/ })).toBeChecked();
-
-    // Moving a service up changes who is asked first. The first one has nowhere to go.
-    await expect(main.getByRole('button', { name: 'Move Claude up' })).toHaveCount(0);
-    await main.getByRole('button', { name: 'Move Gemini up' }).click();
-    await expect(main.locator('.service .interest-open strong')).toHaveText(['Claude', 'Gemini', 'OpenAI']);
-    await main.getByRole('button', { name: 'Move Gemini up' }).click();
-    await expect(main.locator('.service .interest-open strong')).toHaveText(['Gemini', 'Claude', 'OpenAI']);
-    await expect.poll(() => json(userData, 'settings.json')?.vision.order).toEqual(['google', 'anthropic', 'openai']);
+    // The order only matters, and can only be changed, once two services could answer.
+    await expect(main.getByRole('button', { name: /^Move .* up$/ })).toHaveCount(0);
+    await expect(main.locator('.service .rank')).toHaveCount(0);
 
     // One row is open at a time, and each service keeps its own model.
     await row('Gemini').locator('.interest-open').click();
@@ -299,14 +337,14 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect.poll(() => json(userData, 'settings.json')?.vision.models).toMatchObject({ anthropic: 'claude-haiku-5-5', google: 'gemini-4-hydrogen' });
 
     // A key is saved for that service only, and never in the settings file.
-    const keyRow = row('Gemini').locator('.setting', { hasText: 'Gemini API key' });
-    await expect(keyRow.getByRole('button', { name: 'Save' })).toBeDisabled();
+    const keyRow = (name: string) => row(name).locator('.setting', { hasText: `${name} API key` });
+    await expect(keyRow('Gemini').getByRole('button', { name: 'Save' })).toBeDisabled();
     await main.getByLabel('Gemini API key').fill('made-up-key-for-the-test');
-    await keyRow.getByRole('button', { name: 'Save' }).click();
-    await expect(keyRow.getByText('Saved, encrypted on this computer.')).toBeVisible();
-    await expect(keyRow.getByRole('button', { name: 'Check' })).toBeVisible();
+    await keyRow('Gemini').getByRole('button', { name: 'Save' }).click();
+    await expect(keyRow('Gemini').getByText('Saved, encrypted on this computer.')).toBeVisible();
+    await expect(keyRow('Gemini').getByRole('button', { name: 'Check' })).toBeVisible();
     await expect(main.getByLabel('Gemini API key')).toHaveCount(0);
-    await expect(row('Gemini').locator('.interest-open')).toContainText('Gemini 4 Hydrogen · used first');
+    await expect(row('Gemini').locator('.interest-open')).toContainText('Balanced, Gemini 4 Hydrogen. Key saved.');
     expect(existsSync(join(userData, 'vision-key-google.bin'))).toBe(true);
     expect(existsSync(join(userData, 'vision-key.bin'))).toBe(false);
     expect(readFileSync(join(userData, 'vision-key-google.bin')).includes('made-up-key-for-the-test')).toBe(false);
@@ -318,16 +356,32 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(models('OpenAI').getByRole('radio', { name: /Fast.*GPT-6 Luna/ })).toBeChecked();
     await expect(models('Gemini')).toHaveCount(0);
 
+    // With a second key the two are numbered in the order they are asked, and the second can move up.
+    await main.getByLabel('OpenAI API key').fill('another-made-up-key');
+    await keyRow('OpenAI').getByRole('button', { name: 'Save' }).click();
+    await expect(main.locator('.service .rank')).toHaveText(['1', '2']);
+    await expect(main.getByRole('button', { name: 'Move OpenAI up' })).toHaveCount(0);
+    await main.getByRole('button', { name: 'Move Gemini up' }).click();
+    await expect(main.locator('.service .interest-open strong')).toHaveText(['Claude', 'Gemini', 'OpenAI']);
+    await expect.poll(() => json(userData, 'settings.json')?.vision.order).toEqual(['anthropic', 'google', 'openai']);
+    await shot(main, '10c-settings-two-keys');
+    await keyRow('OpenAI').getByRole('button', { name: 'Remove' }).click();
+    await expect(keyRow('OpenAI').getByText('Key removed.')).toBeVisible();
+    await expect(main.locator('.service .rank')).toHaveCount(0);
+
     await row('Gemini').locator('.interest-open').click();
-    await keyRow.getByRole('button', { name: 'Replace' }).click();
+    await keyRow('Gemini').getByRole('button', { name: 'Replace' }).click();
     await expect(main.getByLabel('Gemini API key')).toBeFocused();
-    await keyRow.getByRole('button', { name: 'Cancel' }).click();
-    await keyRow.getByRole('button', { name: 'Remove' }).click();
-    await expect(keyRow.getByText('Key removed.')).toBeVisible();
+    await keyRow('Gemini').getByRole('button', { name: 'Cancel' }).click();
+    await keyRow('Gemini').getByRole('button', { name: 'Remove' }).click();
+    await expect(keyRow('Gemini').getByText('Key removed.')).toBeVisible();
     await expect(row('Gemini').locator('.interest-open')).toContainText('No key yet');
     expect(existsSync(join(userData, 'vision-key-google.bin'))).toBe(false);
-    await main.getByRole('button', { name: 'Move Claude up' }).click();
-    await expect.poll(() => json(userData, 'settings.json')?.vision.order).toEqual(['anthropic', 'google', 'openai']);
+    expect(existsSync(join(userData, 'vision-key-openai.bin'))).toBe(false);
+
+    // The match level that interrupts is with the rest of how Dibs asks.
+    await main.getByRole('radiogroup', { name: 'Ask me when a match is' }).getByRole('radio', { name: /Certain only/ }).click();
+    await expect.poll(() => json(userData, 'interests.json')?.promptAt).toBe('certain');
     await nav(main, 'Groups');
     // Each group shows its profile picture over the badge once it has been fetched. Practice ones are drawn.
     await expect(main.locator('.group .avatar.has-photo')).toHaveCount(2);
@@ -362,13 +416,27 @@ test('several accounts: a tab each, one collection, and a listening switch each'
     await link(main, ALEX);
     await expect(main.getByText('Dibs does not know what you collect yet.')).toBeVisible();
     await main.getByRole('button', { name: 'Choose what you collect' }).click();
-    await main.getByRole('button', { name: 'Add this pack' }).click();
-    await expect(main.locator('.interest')).toHaveCount(8);
+    await main.getByRole('button', { name: 'Add all 8' }).click();
+    await expect(series(main)).toHaveCount(8);
     await nav(main, 'Groups');
     await expect(main.locator('.group')).toHaveCount(2);
-    await main.locator('.group', { hasText: 'Brick Bazaar' }).getByRole('textbox').first().fill('Mine');
-    await main.locator('.group', { hasText: 'Brick Bazaar' }).getByRole('textbox').first().blur();
+    // A group is a row: its name opens it, its switch only switches.
+    const bazaarRow = main.locator('.group', { hasText: 'Brick Bazaar' });
+    await expect(main.getByLabel('Your reply')).toHaveCount(0);
+    await bazaarRow.locator('.interest-open').click();
+    await main.getByLabel('Your reply').fill('Mine');
+    await main.getByLabel('Your reply').blur();
     await expect.poll(() => json(userData, 'accounts', 'demo-alex', 'settings.json')?.groups['demo-brick-bazaar'].claimText).toBe('Mine');
+    // The row says what this group does differently, and the words that count as taken are one box.
+    await expect(bazaarRow.locator('.interest-open')).toContainText('Replies “Mine”');
+    await main.getByLabel('Counts as taken').fill('gone,');
+    await expect(bazaarRow.locator('.interest-open')).toContainText('Also counts “gone”');
+    await expect.poll(() => json(userData, 'accounts', 'demo-alex', 'settings.json')?.groups['demo-brick-bazaar'].claimWords).toContain('gone');
+    await shot(main, '11b-group-open');
+    await bazaarRow.getByRole('button', { name: 'Remove gone' }).click();
+    await expect(bazaarRow.locator('.interest-open')).not.toContainText('Also counts');
+    await main.keyboard.press('Escape');
+    await expect(main.getByLabel('Your reply')).toHaveCount(0);
 
     // A second account is linked next to the first. Nobody is logged out.
     await link(main, SAM);
@@ -444,12 +512,13 @@ test('several accounts: a tab each, one collection, and a listening switch each'
     await expect(main.locator('.tab[aria-current="true"]')).toContainText(ALEX);
     await expect(listening(main)).not.toBeChecked();
     await nav(main, 'Groups');
-    await expect(main.locator('.group', { hasText: 'Brick Bazaar' }).getByRole('textbox').first()).toHaveValue('Mine');
+    await main.locator('.group', { hasText: 'Brick Bazaar' }).locator('.interest-open').click();
+    await expect(main.getByLabel('Your reply')).toHaveValue('Mine');
     await listening(main).click();
     await expect(listening(main)).toBeChecked();
     await expect(tab(main, ALEX)).not.toContainText('paused');
     await nav(main, 'What you collect');
-    await expect(main.locator('.interest')).toHaveCount(8);
+    await expect(series(main)).toHaveCount(8);
 
     // Removing an account takes two clicks, and takes its data with it. The collection stays.
     await nav(main, 'Settings');
@@ -481,6 +550,7 @@ test('live against the mock group: one send posts exactly what was typed, and a 
     await link(main, ALEX);
     await addPack(main);
     await nav(main, 'Settings');
+    await main.getByRole('button', { name: 'Add a person' }).click();
     await main.getByLabel('Friend’s name').fill('Sam');
     await main.getByLabel('Friend’s WhatsApp number').fill('+91 98000 00001');
     await main.getByRole('button', { name: 'Add', exact: true }).click();
@@ -584,6 +654,9 @@ test('forwarding: search 300 contacts, tick several, and pass a photo on from th
   try {
     // Someone who is not a contact can be added by hand. A short number is not saved.
     await nav(main, 'Settings');
+    // The form is put away until someone is being added.
+    await expect(main.getByLabel('Friend’s name')).toHaveCount(0);
+    await main.getByRole('button', { name: 'Add a person' }).click();
     await main.getByLabel('Friend’s name').fill('Aunt May');
     await main.getByLabel('Friend’s WhatsApp number').fill('12345');
     await main.getByRole('button', { name: 'Add', exact: true }).click();
@@ -798,50 +871,121 @@ test('the feed is kept between launches, with its photos, and an older photo can
   }
 });
 
-test('budgets: a certain match at a price within budget is answered without a card', async () => {
+test('replying by itself: a price, a limit for the day, and what Dibs would have done while it is off', async () => {
   const { app, main, card, userData } = await launch();
   try {
     await addPack(main);
-    const saved = () => json(userData, 'interests.json')?.interests.find((interest: { id: string }) => interest.id === 'ff7');
+    const list = () => json(userData, 'interests.json');
+    const saved = (id: string) => list()?.interests.find((interest: { id: string }) => interest.id === id);
+    const itself = main.getByRole('switch', { name: 'Reply “Sold” by itself' });
+    const rule = main.locator('.rule');
+    const upTo = (series: string) => main.getByLabel(`Up to, for ${series}`, { exact: true });
+    const limit = main.getByLabel('Most to spend in a day');
 
-    // Each series has its budget in its row. Enter saves one and moves to the next, so they are typed in a run.
-    const pause = main.getByRole('switch', { name: /by itself within a budget/ });
-    await expect(pause).toBeChecked();
-    await expect(main.locator('.interests > .setting')).toContainText('Type a budget beside a series.');
-    await shot(main, '22-budgets-none');
-    await main.getByLabel('Budget for Final Fantasy VII', { exact: true }).fill('650');
-    await main.getByLabel('Budget for Final Fantasy VII', { exact: true }).press('Enter');
-    await expect(main.getByLabel('Budget for Final Fantasy VIII', { exact: true })).toBeFocused();
+    // A new list does not reply by itself, and cannot until it has a price and a limit.
+    await expect(itself).not.toBeChecked();
+    await expect(itself).toBeDisabled();
+    await expect(rule).toContainText('Needs a price beside at least one series, and a limit for the day.');
+    await expect.poll(() => list()?.budgetsOn).toBe(false);
+    await shot(main, '22-by-itself-none');
+
+    // Each series has its price in its row. Enter saves one and moves to the next, so they are typed in a run.
+    await upTo('Final Fantasy VII').fill('650');
+    await upTo('Final Fantasy VII').press('Enter');
+    await expect(upTo('Final Fantasy VIII')).toBeFocused();
     await main.keyboard.type('1,200');
     await main.keyboard.press('ArrowUp');
-    await expect(main.getByLabel('Budget for Final Fantasy VII', { exact: true })).toBeFocused();
-    await expect(main.getByLabel('Budget for Final Fantasy VIII', { exact: true })).toHaveValue('1200');
-    await expect.poll(() => saved()?.budget).toBe(650);
-    await expect.poll(() => json(userData, 'interests.json')?.interests.find((interest: { id: string }) => interest.id === 'ff8')?.budget).toBe(1200);
-    await expect(main.locator('.interests > .setting')).toContainText('Only when Dibs is certain');
-    await shot(main, '22b-budgets');
-    // Opening a series shows nothing about budgets: no box per character.
+    await expect(upTo('Final Fantasy VII')).toBeFocused();
+    await expect(upTo('Final Fantasy VIII')).toHaveValue('1200');
+    await expect.poll(() => saved('ff7')?.budget).toBe(650);
+    await expect.poll(() => saved('ff8')?.budget).toBe(1200);
+    // Escape puts the old number back.
+    await upTo('Final Fantasy VII').fill('9');
+    await upTo('Final Fantasy VII').press('Escape');
+    await expect(upTo('Final Fantasy VII')).toHaveValue('650');
+    await upTo('Final Fantasy VII').blur();
+    expect(saved('ff7')?.budget).toBe(650);
+
+    await expect(rule).toContainText('Needs a limit for the day, below.');
+    await expect(itself).toBeDisabled();
+    await limit.fill('1,000');
+    await limit.press('Enter');
+    await expect.poll(() => list()?.dayLimit).toBe(1000);
+    await expect(itself).toBeEnabled();
+    await expect(itself).not.toBeChecked();
+    await expect(rule).toContainText('Only when Dibs is certain');
+    // Opening a series shows nothing about prices: no box per character.
     await main.getByRole('button', { name: /^Final Fantasy VII\b(?!I)/ }).click();
-    await expect(main.locator('.interest-body').getByLabel(/Budget/)).toHaveCount(0);
+    await expect(main.locator('.edit').getByLabel(/Up to|Budget|Price/)).toHaveCount(0);
     await shot(main, '22c-series-open');
-    await main.getByRole('button', { name: /^Final Fantasy VII\b(?!I)/ }).click();
+    await main.keyboard.press('Escape');
 
+    // While the switch is off Dibs asks about everything, and says what it would have done.
     await link(main, ALEX);
+    await expect(main.locator('.rail-foot .by-itself')).toHaveCount(0);
     await main.getByRole('button', { name: 'Run a practice lot' }).click();
+    await expect(heading(card)).toHaveText('Cloud Strife');
+    await expect(card.locator('.why')).toHaveText('Within your 650. Dibs would have replied by itself.');
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
+    await shot(card, '22d-card-would-have');
+    await card.getByRole('button', { name: 'Skip' }).click();
+    await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
+    // In the tray only number 1 is certain and within its price, and the card says which.
+    await skipTo(card, 'Cloud Strife and Tifa Lockhart');
+    await expect(card.locator('.why')).toHaveText('Number 1 is within your prices. Dibs would have replied by itself.');
+    await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
+    await shot(card, '22e-card-would-have-numbered');
+    await skipTo(card, 'Joker');
+    await card.getByRole('button', { name: 'Skip' }).click();
+    await expect.poll(() => cardVisible(app)).toBe(false);
+    // Sephiroth at 700 is over the 650 for the series. The photo keeps the reason.
+    await main.locator('.tile', { hasText: 'Sephiroth' }).click();
+    await expect(main.locator('.detail')).toContainText('700 is over your 650 for Final Fantasy VII.');
+    await shot(main, '22f-detail-why');
 
+    // The line under the limit counts the photos in the feed with the prices as they are now.
+    await nav(main, 'What you collect');
+    await expect(rule).toContainText('With these prices Dibs would have replied to 2 of the last 15 photos in your feed, 1,200 in all.');
+    await shot(main, '22b-by-itself-off');
+    await rule.getByRole('button', { name: 'See them' }).click();
+    await expect(main.getByRole('button', { name: 'By itself', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(main.locator('.tile-name')).toHaveText(['Cloud Strife and Tifa Lockhart', 'Cloud Strife']);
+    await expect(main.getByText('Replying by itself is off.')).toBeVisible();
+    await main.getByRole('button', { name: 'Everything', exact: true }).click();
+    await main.getByRole('button', { name: 'Clear' }).click();
+
+    // Switched on, it says so at the foot of the rail, with what has gone today.
+    await nav(main, 'What you collect');
+    await itself.check();
+    await expect.poll(() => list()?.budgetsOn).toBe(true);
+    await expect(main.locator('.rail-foot .by-itself')).toContainText('Replying by itself');
+    await expect(main.locator('.rail-foot .by-itself')).toContainText('0 of 1,000 today');
+    await expect(rule).toContainText('Nothing so far today.');
+
+    await nav(main, 'Feed');
+    await main.getByRole('button', { name: 'Run a practice lot' }).click();
     // Cloud Strife at 650 is certain and within 650: answered at once, in practice, and never asked about.
     const cloud = main.locator('.tile', { hasText: /^650.*Cloud Strife/ });
     await expect(cloud.locator('.flag')).toHaveText('Practice');
-    // The first thing the card asks about is the next wanted figure, which has no budget.
+    await expect(cloud.locator('.tile-sub')).toContainText('By itself');
+    // The first thing the card asks about is the next wanted figure, which has no price.
     await expect(heading(card)).toHaveText('Pikachu');
+    await expect(card.locator('.why')).toHaveCount(0);
     await cloud.click();
     const detail = main.locator('.detail');
-    await expect(detail).toContainText('It was within your budget, so Dibs would have replied “Sold” without asking; nothing was sent.');
+    await expect(detail).toContainText('Practice. Dibs would have replied “Sold” by itself; nothing was sent.');
+    await expect(detail).toContainText('Certain, 650, within your 650 for Final Fantasy VII.');
     await expect(detail.getByRole('button', { name: 'Reply to this photo' })).toHaveCount(0);
+    await expect(main.locator('.rail-foot .by-itself')).toContainText('650 of 1,000 today, practice');
+    await shot(main, '23b-by-itself');
 
-    // Sephiroth at 700 is over the 650 for the series, so it is asked about like anything else.
-    await expect(main.locator('.tile', { hasText: 'Sephiroth' })).toHaveCount(1);
-    await expect(main.locator('.tile', { hasText: 'Sephiroth' }).locator('.flag')).not.toHaveText('Practice');
+    // The tray has a Cloud Strife at 550, but 650 has gone and 550 more would pass 1,000. So Dibs asks, and says why.
+    await expect(main.getByRole('button', { name: 'Run a practice lot' })).toBeEnabled();
+    await skipTo(card, 'Cloud Strife and Tifa Lockhart');
+    await expect(card.locator('.why')).toHaveText('550 would go over today’s 1,000.');
+    await shot(card, '23c-card-limit');
+    await skipTo(card, 'Joker');
+    await card.getByRole('button', { name: 'Skip' }).click();
 
     // The second seller numbers their items. "212- 450" is item 212 at 450, and 450 is what the sticker says.
     await expect(main.locator('.tile')).toHaveCount(15);
@@ -851,21 +995,275 @@ test('budgets: a certain match at a price within budget is answered without a ca
     await expect(detail).toContainText('212- 450');
     await expect(detail).toContainText('Item 212, price 450');
     await shot(main, '23-item-number');
-    await cloud.click();
-    await shot(main, '23b-within-budget');
+
+    // Only what Dibs replied to by itself is under its own filter now.
+    await main.getByRole('button', { name: 'By itself', exact: true }).click();
+    await expect(main.locator('.tile-name')).toHaveText(['Cloud Strife']);
+    await main.getByRole('button', { name: 'Everything', exact: true }).click();
 
     await nav(main, 'Activity');
     const log = main.locator('.log');
-    await expect(log).toContainText('Within budget');
-    await expect(log).toContainText('Cloud Strife at 650 (budget 650). Replying "Sold" without asking.');
-    await shot(main, '24-budget-activity');
+    await expect(log).toContainText('Practice mode: would have replied "Sold" by itself, at 650, within your 650. Nothing was sent.');
+    await expect(main.locator('.today')).toContainText('650 by itself, in practice');
+    await shot(main, '24-by-itself-activity');
 
-    // One switch pauses every budget and keeps the numbers.
+    // Pausing from the rail stops it without touching the switch or the prices.
+    await main.locator('.rail-foot').getByRole('button', { name: 'Pause' }).click();
+    await expect(main.locator('.rail-foot .by-itself')).toContainText('Paused by you');
+    await expect.poll(() => json(userData, 'spend.json')?.stopped?.why).toBe('paused');
     await nav(main, 'What you collect');
-    await pause.uncheck();
-    await expect.poll(() => json(userData, 'interests.json')?.budgetsOn).toBe(false);
-    expect(saved()?.budget).toBe(650);
-    await shot(main, '25-budgets-paused');
+    await expect(itself).toBeChecked();
+    await expect(rule).toContainText('Paused by you at');
+    await expect(rule).toContainText('650 so far today, in 1 reply, all practice.');
+    await shot(main, '25-by-itself-paused');
+    await rule.getByRole('button', { name: 'Reply by itself again' }).click();
+    await expect(main.locator('.rail-foot .by-itself')).toContainText('Replying by itself');
+    await expect.poll(() => json(userData, 'spend.json')?.stopped).toBeNull();
+
+    // Switching it off keeps the numbers. Taking the limit away switches it off, and it stays off.
+    await itself.uncheck();
+    await expect.poll(() => list()?.budgetsOn).toBe(false);
+    expect(saved('ff7')?.budget).toBe(650);
+    await expect(main.locator('.rail-foot .by-itself')).toHaveCount(0);
+    await itself.check();
+    await expect.poll(() => list()?.budgetsOn).toBe(true);
+    await limit.fill('');
+    await limit.press('Enter');
+    await expect.poll(() => list()?.dayLimit).toBeNull();
+    expect(list()?.budgetsOn).toBe(false);
+    await expect(itself).toBeDisabled();
+    await limit.fill('2000');
+    await limit.press('Enter');
+    await expect.poll(() => list()?.dayLimit).toBe(2000);
+    await expect(itself).not.toBeChecked();
+    expect(list()?.budgetsOn).toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('what you collect: the add box, Never these, a shared file, and the keyboard', async () => {
+  const { app, main, userData } = await launch();
+  try {
+    const list = () => json(userData, 'interests.json');
+    const saved = (name: string) => list()?.interests.find((interest: { name: string }) => interest.name === name);
+    const adder = main.getByRole('combobox', { name: 'Add or find a series' });
+    const rowOf = (name: string | RegExp) => main.locator('.interest', { has: main.locator('.interest-open strong', { hasText: name }) });
+
+    // An empty page shows only what a new person can act on.
+    await nav(main, 'What you collect');
+    await expect(adder).toBeVisible();
+    await expect(main.locator('.pack-row')).toContainText('JRPG favourites');
+    await expect(main.getByRole('button', { name: 'Add from a file…' })).toBeVisible();
+    await expect(main.getByRole('button', { name: 'Save as a file…' })).toHaveCount(0);
+    await expect(main.getByText('Never these')).toHaveCount(0);
+    await expect(main.locator('.rule')).toHaveCount(0);
+    await shot(main, '26-collection-empty');
+
+    // Typing offers the series Dibs already knows, one at a time.
+    await adder.fill('zel');
+    await expect(main.getByRole('option')).toHaveText([/^The Legend of ZeldaKnows 3 characters$/, /^Add “zel” as your own series$/]);
+    await shot(main, '26b-collection-adding');
+    await adder.press('Enter');
+    await expect(main.locator('.interest-open strong').first()).toHaveText('The Legend of Zelda');
+    await expect(rowOf('The Legend of Zelda').locator('.interest-open')).toHaveAttribute('aria-expanded', 'true');
+    await expect(main.locator('.fold')).toContainText('3 characters');
+    await expect.poll(() => saved('The Legend of Zelda')?.characters.length).toBe(3);
+    // With a list, the rest of the page is there, and the pack row is not.
+    await expect(main.locator('.pack-row')).toHaveCount(0);
+    await expect(main.getByRole('button', { name: /^Never these/ })).toBeVisible();
+
+    // Anything else becomes a series of the person's own, named as typed. It opens where it was typed, at the top.
+    await main.getByRole('button', { name: 'Add a series' }).click();
+    await expect(adder).toBeFocused();
+    await adder.fill('Chainsaw Man');
+    await expect(main.getByRole('option')).toHaveText(['Add “Chainsaw Man” as your own seriesEnter']);
+    await adder.press('Enter');
+    await expect(main.locator('.interest-open strong')).toHaveText(['Chainsaw Man', 'The Legend of Zelda', 'Never these']);
+    await expect(main.getByLabel('Name', { exact: true })).toHaveValue('Chainsaw Man');
+    await expect(main.getByText('Nobody yet. Dibs goes by the name of the series.')).toBeVisible();
+    await expect(main.getByText('Needs an API key, from Settings.')).toBeVisible();
+    await expect.poll(() => list()?.interests.map((interest: { name: string }) => interest.name)).toEqual(['Chainsaw Man', 'The Legend of Zelda']);
+    await shot(main, '26c-series-new');
+
+    // A cleared name is said beside it, and holds nothing else up.
+    await main.getByLabel('Name', { exact: true }).fill('');
+    await expect(main.getByText('Needs a name. Everything else you changed is saved.')).toBeVisible();
+    await main.getByLabel('Also called').fill('CSM,');
+    await expect.poll(() => saved('Chainsaw Man')?.aliases).toEqual(['CSM']);
+    await main.getByLabel('Name', { exact: true }).fill('Chainsaw Man');
+    await expect(main.getByText('Needs a name.')).toHaveCount(0);
+
+    // A character can be added by hand, and changed by clicking its line.
+    await main.getByRole('button', { name: 'Add one myself' }).click();
+    await main.getByLabel('Character name').fill('Denji');
+    await main.getByLabel('How to spot Denji').fill('chainsaw for a head');
+    await main.getByRole('button', { name: 'Done' }).click();
+    await expect(main.locator('.knows')).toContainText('chainsaw for a head');
+    await main.getByRole('button', { name: 'Change Denji' }).click();
+    await main.getByLabel('How to spot Denji').fill('orange chainsaw head, white shirt, black tie');
+    await main.getByLabel('How to spot Denji').press('Enter');
+    await expect.poll(() => saved('Chainsaw Man')?.characters).toEqual([{ name: 'Denji', cues: 'orange chainsaw head, white shirt, black tie' }]);
+
+    // A series Dibs knows by another name gets its characters without asking anyone.
+    await main.getByRole('button', { name: 'Add a series' }).click();
+    await adder.fill('Persona 5');
+    await main.getByRole('option', { name: /as your own series/ }).click();
+    await main.getByRole('button', { name: 'Suggest characters' }).click();
+    await expect(main.locator('.knows > button')).toHaveCount(6);
+    await expect(main.getByRole('status')).toContainText('6 characters from Dibs.');
+    await expect.poll(() => saved('Persona 5')?.characters.length).toBe(6);
+    await shot(main, '26d-series-suggested');
+
+    // The same box finds a series that is already on the list.
+    await main.keyboard.press('ControlOrMeta+f');
+    await expect(adder).toBeFocused();
+    await adder.fill('zelda');
+    await expect(main.getByRole('option').first()).toHaveText('The Legend of ZeldaOn your list');
+    await adder.press('Enter');
+    await expect(rowOf('The Legend of Zelda').locator('.interest-open')).toHaveAttribute('aria-expanded', 'true');
+    await expect(rowOf('Persona 5').locator('.interest-open')).toHaveAttribute('aria-expanded', 'false');
+    await expect(list()?.interests).toHaveLength(3);
+
+    // Everything, except the ones named.
+    await main.getByLabel('Except').fill('Ganondorf,');
+    await expect(rowOf('The Legend of Zelda').locator('.interest-open')).toContainText('Everything except Ganondorf');
+    await expect.poll(() => saved('The Legend of Zelda')?.except).toEqual(['Ganondorf']);
+
+    // Never these is a row of its own. A series that is on it says so, with the fix beside it.
+    await main.getByRole('button', { name: /^Never these/ }).click();
+    await expect(rowOf('The Legend of Zelda').locator('.interest-open')).toHaveAttribute('aria-expanded', 'false');
+    await main.getByLabel('Never', { exact: true }).fill('Kingdom Hearts, Chainsaw Man,');
+    await expect.poll(() => list()?.never).toEqual(['Kingdom Hearts', 'Chainsaw Man']);
+    await expect(rowOf('Chainsaw Man').locator('.interest-open')).toContainText('On Never these, so it finds nothing');
+    await shot(main, '27-never-clash');
+    await rowOf('Chainsaw Man').getByRole('button', { name: 'Take it off Never' }).click();
+    await expect.poll(() => list()?.never).toEqual(['Kingdom Hearts']);
+    await expect(rowOf('Chainsaw Man').locator('.interest-open')).toContainText('Everything');
+    await expect(main.locator('.order')).toContainText('Checked in this order');
+
+    // A friend's file is shown before it is added. No price or switch comes with it.
+    const file = join(userData, 'from-a-friend.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        app: 'dibs',
+        kind: 'collection',
+        profile: {
+          version: 1,
+          interests: [
+            { id: 'zelda', name: 'The Legend of Zelda', aliases: [], enabled: true, scope: 'any', characters: [], notes: '', budget: 5000 },
+            { id: 'spy', name: 'Spy × Family', aliases: [], enabled: true, scope: 'listed', characters: [{ name: 'Anya Forger', cues: 'pink hair, black dress' }], notes: '', budget: 900 },
+          ],
+          lookalikes: ['Bleach', 'kingdom hearts'],
+          promptAt: 'possible',
+          budgetsOn: true,
+        },
+      }),
+    );
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as unknown as typeof dialog.showOpenDialog;
+    }, file);
+    await main.getByRole('button', { name: 'Add from a file…' }).click();
+    const box = main.getByRole('group', { name: 'Add from a file' });
+    await expect(box).toContainText('from-a-friend.json has 2 series');
+    await expect(box).toContainText('Adds 1: Spy × Family');
+    await expect(box).toContainText('Leaves out 1 you already have: The Legend of Zelda');
+    await expect(box).toContainText('Adds 1 to Never these');
+    await expect(box).toContainText('No prices come with a file, and replying by itself stays as you have it.');
+    await shot(main, '28-import-preview');
+    // Backing out changes nothing.
+    await box.getByRole('button', { name: 'Cancel' }).click();
+    await expect(box).toHaveCount(0);
+    expect(list()?.interests).toHaveLength(3);
+    await main.getByRole('button', { name: 'Add from a file…' }).click();
+    await box.getByRole('button', { name: 'Add 1 series' }).click();
+    await expect(main.getByRole('status')).toHaveText('Added 1 series.');
+    await expect(rowOf('Spy × Family').locator('.interest-open')).toContainText('Only Anya Forger');
+    await expect.poll(() => saved('Spy × Family')).toMatchObject({ want: 'only', only: ['Anya Forger'], budget: null });
+    expect(list()).toMatchObject({ never: ['Kingdom Hearts', 'Bleach'], budgetsOn: false, dayLimit: null, promptAt: 'likely' });
+    expect(saved('The Legend of Zelda')?.budget).toBeNull();
+
+    // The sections have their own keys, and one adds a series from anywhere.
+    await main.keyboard.press('ControlOrMeta+5');
+    await expect(main.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
+    await main.keyboard.press('ControlOrMeta+n');
+    await expect(main.getByRole('heading', { name: 'What you collect' })).toBeVisible();
+    await expect(adder).toBeFocused();
+    await main.keyboard.press('ControlOrMeta+1');
+    await expect(main.getByRole('heading', { name: 'Link a WhatsApp account' })).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
+test('a list from before the new rules is brought over whole, and its replying keeps a limit', async () => {
+  const userData = mkdtempSync(join(tmpdir(), 'dibs-e2e-'));
+  // Shaped like a list the earlier version saved: characters listed or not, a note, look-alikes, and prices with the switch on.
+  const before = {
+    version: 1,
+    interests: [
+      {
+        id: 'ff7',
+        name: 'Final Fantasy VII',
+        aliases: ['FF7'],
+        enabled: true,
+        scope: 'any',
+        characters: [{ name: 'Cloud Strife', cues: 'spiky blond hair, huge wide sword' }],
+        notes: 'Any outfit counts',
+        budget: 800,
+      },
+      {
+        id: 'vocaloid',
+        name: 'Vocaloid',
+        aliases: [],
+        enabled: true,
+        scope: 'listed',
+        characters: ['Hatsune Miku', 'Kagamine Len', 'Kagamine Rin', 'Kasane Teto', 'Megurine Luka'].map((name) => ({ name, cues: `${name} as usually drawn` })),
+        notes: '',
+        budget: 300,
+      },
+      { id: 'pokemon', name: 'Pokémon', aliases: [], enabled: false, scope: 'any', characters: [], notes: '', budget: null },
+    ],
+    lookalikes: ['Kingdom Hearts', 'Jujutsu Kaisen', 'Demon Slayer', 'Naruto'],
+    promptAt: 'likely',
+    budgetsOn: true,
+  };
+  writeFileSync(join(userData, 'interests.json'), JSON.stringify(before, null, 2));
+
+  const { app, main } = await launch({}, userData);
+  try {
+    const list = () => json(userData, 'interests.json');
+    // The old file is kept beside the new one, untouched.
+    expect(json(userData, 'interests.before-v2.json')).toEqual(before);
+    expect(list()).toMatchObject({ version: 2, never: before.lookalikes, budgetsOn: true, dayLimit: 3000, dayLimitAssumed: true });
+    expect(list().interests[0]).toMatchObject({ want: 'all', only: [], except: [], hint: 'Any outfit counts', budget: 800 });
+    expect(list().interests[1]).toMatchObject({ want: 'only', only: ['Hatsune Miku', 'Kagamine Len', 'Kagamine Rin', 'Kasane Teto', 'Megurine Luka'], budget: 300 });
+    expect(list().interests[1].characters).toHaveLength(5);
+
+    await nav(main, 'What you collect');
+    await expect(main.locator('.interest-open strong')).toHaveText(['Final Fantasy VII', 'Vocaloid', 'Pokémon', 'Never these']);
+    await expect(main.getByRole('button', { name: /^Final Fantasy VII/ })).toContainText('Everything');
+    await expect(main.getByRole('button', { name: /^Vocaloid/ })).toContainText('Only Hatsune Miku, Kagamine Len, Kagamine Rin and 2 more');
+    await expect(main.getByRole('button', { name: /^Never these/ })).toContainText('Kingdom Hearts, Jujutsu Kaisen, Demon Slayer and 1 more');
+    await expect(main.getByLabel('Up to, for Final Fantasy VII', { exact: true })).toHaveValue('800');
+    await expect(main.locator('.interest.is-off .interest-open strong')).toHaveText(['Pokémon']);
+
+    // It was replying by itself, so it still is, with a limit for the day that is said once.
+    await expect(main.getByRole('switch', { name: 'Reply “Sold” by itself' })).toBeChecked();
+    await expect(main.getByLabel('Most to spend in a day')).toHaveValue('3000');
+    await expect(main.locator('.rule')).toContainText('Dibs filled in 3,000');
+    await shot(main, '29-list-brought-over');
+    await main.getByRole('button', { name: 'Keep 3,000' }).click();
+    await expect(main.locator('.rule')).not.toContainText('Dibs filled in');
+    await expect.poll(() => list()?.dayLimitAssumed).toBe(false);
+    expect(list()).toMatchObject({ budgetsOn: true, dayLimit: 3000 });
+
+    await main.getByRole('button', { name: /^Vocaloid/ }).click();
+    await expect(main.getByRole('radio', { name: 'Only these' })).toBeChecked();
+    await main.locator('.fold').click();
+    await expect(main.locator('.knows > button')).toHaveCount(5);
+    await shot(main, '29b-series-only-open');
   } finally {
     await app.close();
   }

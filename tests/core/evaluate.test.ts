@@ -55,6 +55,7 @@ describe('vision evaluation', () => {
       { name: 'other/d.jpg', image: jpeg(4), expect: 'other' },
     ];
     const match = (interestId: string) => ({
+      forSale: true,
       numbered: false,
       sale: 'single' as const,
       figures: [{ number: 1, crossedOut: false, identified: 'a figure', matches: [{ interestId, character: null, confidence: 'certain' as const, reason: '' }] }],

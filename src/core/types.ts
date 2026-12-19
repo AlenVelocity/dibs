@@ -22,6 +22,8 @@ export interface ItemImage {
 export interface GroupInfo {
   id: string;
   name: string;
+  /** True while only admins can post in the group and this account is not one. Nothing can be replied there. */
+  closed?: boolean;
 }
 
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed';
@@ -57,7 +59,11 @@ export type Confidence = (typeof CONFIDENCE_LEVELS)[number];
 export const confidenceRank = (level: Confidence): number => CONFIDENCE_LEVELS.indexOf(level) + 1;
 
 export type ItemStatus = 'checking' | 'match' | 'maybe' | 'skip' | 'unchecked' | 'error';
-export type Availability = 'open' | 'claimed-by-other' | 'claimed-by-me' | 'removed';
+/**
+ * `not-for-sale` is a photo that was never an offer: the seller's summary of what was sold.
+ * Like anything that is not open, it is never asked about and cannot be replied to.
+ */
+export type Availability = 'open' | 'claimed-by-other' | 'claimed-by-me' | 'removed' | 'not-for-sale';
 export type PromptState = 'open' | 'declined' | 'expired' | 'withdrawn' | 'approved';
 
 /**
@@ -98,6 +104,18 @@ export interface FigureView {
   outcome: 'match' | 'maybe' | 'skip';
   best: BestMatch | null;
   price: number | null;
+  /** The rule of the person's own that kept Dibs from asking about it, in words. */
+  rule: string | null;
+}
+
+/** A reply Dibs posted by itself for some of the figures in a photo. The rest were asked about. */
+export interface PartReply {
+  text: string;
+  amount: number;
+  numbers: number[];
+  at: number;
+  /** In practice nothing was posted. */
+  practice: boolean;
 }
 
 export interface BestMatch {
@@ -147,6 +165,8 @@ export type RefusalReason =
   | 'item-gone'
   | 'already-claimed'
   | 'cannot-quote'
+  | 'not-for-sale'
+  | 'group-closed'
   | 'already-sent'
   | 'daily-limit'
   | 'no-text'
@@ -161,6 +181,8 @@ export const REFUSAL_TEXT: Record<RefusalReason, string> = {
   'item-gone': 'The seller removed this item.',
   'already-claimed': 'Someone else claimed it first.',
   'cannot-quote': 'The original message could not be read, so it cannot be replied to.',
+  'not-for-sale': 'This is a summary of what was sold, not something for sale.',
+  'group-closed': 'The group is closed, so only admins can post there. Nothing was sent.',
   'already-sent': 'You already answered for this item.',
   'daily-limit': 'You have reached your claim limit for today.',
   'no-text': 'Type what to reply first.',
@@ -186,6 +208,13 @@ export interface ItemView {
   /** The strongest wanted figure, for naming the item. */
   best: BestMatch | null;
   note: string | null;
+  /**
+   * Why Dibs asked, replied by itself or left this alone, in one line. Set once
+   * when the photo is checked and kept, so it can still be read afterwards.
+   */
+  why: string | null;
+  /** Set when Dibs replied by itself for some of the figures and asked about the rest. */
+  part: PartReply | null;
   availability: Availability;
   /** Something wanted here went to another buyer before you answered. */
   missed: boolean;
@@ -219,6 +248,9 @@ export type AuditType =
   | 'approved'
   | 'within-budget'
   | 'sent'
+  | 'sent-by-itself'
+  | 'limit-reached'
+  | 'stopped'
   | 'practice-claim'
   | 'send-failed'
   | 'refused'

@@ -1,6 +1,6 @@
 {
   "name": "dibs",
-  "version": "0.1.0-alpha.7",
+  "version": "0.1.0-alpha.8",
   "private": true,
   "description": "Spots the figures you collect in WhatsApp sale groups and asks before claiming.",
   "type": "module",

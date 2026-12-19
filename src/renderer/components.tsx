@@ -4,6 +4,7 @@ import { findPeople, MAX_PICKED, shownPhone, type Person } from '../core/people.
 import { confidenceRank, REFUSAL_TEXT, type Confidence, type FigureView, type ForwardNote, type ItemView, type PromptView } from '../core/types.ts';
 import { mediaUrl, pictureUrl, type PeopleList, type PictureOf } from '../shared/api.ts';
 import { figureName, priceLabel } from '../shared/naming.ts';
+import { clock } from '../shared/when.ts';
 import { dibs, usePictureVersion, useSeen } from './state.ts';
 
 export { figureName, itemName, priceLabel, saleSentence } from '../shared/naming.ts';
@@ -181,11 +182,14 @@ export function standing(item: ItemView): { label: string; kind: 'asking' | 'you
   if (item.promptState === 'open') return { label: 'Asking you', kind: 'asking' };
   if (item.claim?.kind === 'sent' || item.availability === 'claimed-by-me') return { label: 'Yours', kind: 'yours' };
   if (item.claim?.kind === 'practice') return { label: 'Practice', kind: 'practice' };
-  // Nobody was watching a card when a reply within budget went wrong, so the tile has to say it.
+  // Nobody was watching a card when a reply Dibs sent by itself went wrong, so the tile has to say it.
   if (item.claim?.kind === 'failed') return { label: 'Check the group', kind: 'plain' };
   if (item.missed) return { label: 'Missed', kind: 'missed' };
   if (item.availability === 'removed') return { label: 'Removed', kind: 'plain' };
+  if (item.availability === 'not-for-sale') return { label: 'Not a sale', kind: 'plain' };
   if (item.availability === 'claimed-by-other') return { label: 'Gone', kind: 'plain' };
+  // Some of the figures are answered for, by a reply Dibs sent by itself.
+  if (item.part) return item.part.practice ? { label: 'Practice', kind: 'practice' } : { label: 'Yours', kind: 'yours' };
   if (item.promptState === 'declined') return { label: passedOn(item) ? 'Forwarded' : 'Skipped', kind: 'plain' };
   return null;
 }
@@ -198,32 +202,57 @@ function passedOn(item: ItemView): string | null {
 
 /** One sentence on where an item stands. */
 export function itemStanding(item: ItemView): string {
+  // A reply that went for some of the figures is said first, then where the rest stand.
+  if (item.part) {
+    const replied = item.part.practice
+      ? `Practice. Dibs would have replied “${item.part.text}” by itself; nothing was sent.`
+      : `Dibs replied “${item.part.text}” by itself at ${clock(item.part.at)}.`;
+    return `${replied} ${restStanding(item)}`;
+  }
+  return restStanding(item);
+}
+
+function restStanding(item: ItemView): string {
   if (item.claim?.kind === 'sent') {
-    return item.claim.by === 'budget'
-      ? `It was within your budget, so Dibs replied “${item.claim.text}” without asking.`
-      : `You claimed it. Dibs replied “${item.claim.text}”.`;
+    return item.claim.by === 'budget' ? `Dibs replied “${item.claim.text}” by itself at ${clock(item.claim.at)}.` : `You claimed it. Dibs replied “${item.claim.text}”.`;
   }
   if (item.claim?.kind === 'practice') {
     return item.claim.by === 'budget'
-      ? `Practice. It was within your budget, so Dibs would have replied “${item.claim.text}” without asking; nothing was sent.`
+      ? `Practice. Dibs would have replied “${item.claim.text}” by itself; nothing was sent.`
       : `Practice claim. Dibs would have replied “${item.claim.text}”; nothing was sent.`;
   }
   if (item.claim?.kind === 'failed') return 'Your reply may not have been posted. Check the group.';
   if (item.claim?.kind === 'refused') return item.note ?? 'Nothing was sent.';
-  if (item.availability === 'claimed-by-me') return 'You claimed it from another device.';
+  if (item.availability === 'claimed-by-me') return item.part ? 'Nothing else is left in this photo.' : 'You claimed it from another device.';
   if (item.missed) return item.figures.length > 1 && item.availability === 'open' ? 'Missed. The ones you wanted went to another buyer.' : 'Missed. Another buyer claimed it first.';
   if (item.availability === 'claimed-by-other') return 'Someone else claimed it.';
   if (item.availability === 'removed') return 'The seller removed it.';
-  if (item.promptState === 'open') return 'Waiting for your answer.';
+  if (item.availability === 'not-for-sale') return 'Not for sale. Nothing was asked and nothing can be sent.';
+  if (item.promptState === 'open') return item.part ? 'Waiting for your answer about the rest.' : 'Waiting for your answer.';
   if (item.promptState === 'declined') {
     const friends = passedOn(item);
-    return friends ? `You forwarded it to ${friends} and did not reply.` : 'You skipped it.';
+    return friends ? `You forwarded it to ${friends} and did not reply.` : item.part ? 'You skipped the rest.' : 'You skipped it.';
   }
-  if (item.promptState === 'expired') return 'The prompt timed out. Nothing was sent.';
-  if (item.status === 'maybe') return 'A weak match, so Dibs did not interrupt you.';
-  if (item.status === 'skip') return item.note ?? 'Not on your list.';
+  if (item.promptState === 'expired') return item.part ? 'The question about the rest timed out.' : 'The prompt timed out. Nothing was sent.';
+  if (item.part) return 'The rest is still up.';
+  if (item.status === 'maybe') return item.why ?? 'A weak match, so Dibs did not interrupt you.';
+  if (item.status === 'skip') return item.note ?? item.why ?? 'Not on your list.';
   if (item.status === 'checking') return 'Dibs is looking at the photo.';
   return item.note ?? (item.earlier ? 'Still up when Dibs was last open.' : 'Still available.');
+}
+
+/**
+ * Why Dibs asked, replied or left a photo alone, in the words the rule gave.
+ * The first sentence is the reason. Anything after it is said more quietly.
+ */
+export function Why({ text }: { text: string }) {
+  const cut = text.indexOf('. ');
+  return (
+    <p className="why">
+      <b>{cut < 0 ? text : text.slice(0, cut + 1)}</b>
+      {cut < 0 ? '' : text.slice(cut + 1)}
+    </p>
+  );
 }
 
 /** How many people the list draws at once. Typing narrows it down to the rest. */

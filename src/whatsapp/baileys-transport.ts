@@ -33,6 +33,8 @@ export interface WaSocket {
   /** Removes this device from the account's linked devices. */
   logout(): Promise<void>;
   listGroups(): Promise<GroupInfo[]>;
+  /** Asks WhatsApp now whether the group is closed to this account: only admins can post, and it is not one. */
+  groupClosed(groupId: string): Promise<boolean>;
   download(message: WAMessage): Promise<Uint8Array>;
   sendQuoted(groupId: string, text: string, quoted: WAMessage): Promise<string | null>;
   /** The WhatsApp address for a phone number, or null if nobody on WhatsApp has it. */
@@ -85,6 +87,8 @@ const LOGGED_OUT = 401;
 const NO_PICTURE = new Set([400, 401, 403, 404]);
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const KEPT_FOR_QUOTING = 1500;
+/** How long WhatsApp is given to say whether a closed group has opened. Past that it counts as closed and nothing is sent. */
+const CLOSED_ASK_MS = 4000;
 
 const isGroup = (jid: string | null | undefined): jid is string => typeof jid === 'string' && jid.endsWith('@g.us');
 
@@ -309,6 +313,25 @@ export class BaileysTransport implements Transport {
     const messageId = await this.socket.sendQuoted(ref.groupId, text, original);
     if (!messageId) throw new Error('WhatsApp did not confirm the reply.');
     return { messageId };
+  }
+
+  /**
+   * Whether a reply to this group would be turned away because only admins can post there.
+   * A group last heard of as open is answered at once, so a reply is never held up. One last
+   * heard of as closed is asked about again, so a group that has just opened is not refused.
+   */
+  async closedToMe(groupId: string): Promise<boolean> {
+    const known = this.groups.find((group) => group.id === groupId);
+    if (!known?.closed) return false;
+    const socket = this.socket;
+    if (!socket || this.state !== 'open') return true;
+    try {
+      const closed = await Promise.race([socket.groupClosed(groupId), new Promise<boolean>((resolve) => setTimeout(() => resolve(true), CLOSED_ASK_MS))]);
+      if (this.socket === socket) known.closed = closed;
+      return closed;
+    } catch {
+      return true;
+    }
   }
 
   async forwardMessage(ref: MessageRef, phone: string): Promise<{ messageId: string }> {

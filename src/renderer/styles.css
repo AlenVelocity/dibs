@@ -1,15 +1,21 @@
 @import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
 @import '@fontsource-variable/shantell-sans/wght.css';
 
-/* Tokens. See DESIGN.md for what each colour is allowed to mean. */
+/* Tokens: the Pale slate palette. See DESIGN.md for what each colour is allowed to mean. */
 :root {
-  --bg: #e9edee;
-  --surface: #f6f8f8;
+  /* The rail is its own plane, one step darker than the page. */
+  --rail: #d8dfe2;
+  --bg: #eef1f2;
+  --surface: #f8fafa;
   --raised: #ffffff;
-  --ink: #18222b;
-  --muted: #55626d;
-  --line: #cbd3d7;
-  --line-soft: #dde3e5;
+  /* What a box you type in sits on. The same as a button here; below the page in the dark. */
+  --well: var(--raised);
+  --ink: #131c23;
+  --muted: #4c5963;
+  --line: #c2cbd0;
+  --line-soft: #dbe1e4;
+  /* The lower edge of the selected item in the rail, so it reads as a tile lying on it. */
+  --lip: #c2cbd0;
   --match: #f2b705;
   --match-ink: #3d2f00;
   --claim: #c8321f;
@@ -36,7 +42,7 @@
   --t-label: 13px;
   --t-body: 15px;
   --t-title: 18px;
-  --t-page: 24px;
+  --t-page: 28px;
 
   font-family: 'Atkinson Hyperlegible Next Variable', -apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   font-size: var(--t-body);
@@ -47,18 +53,21 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12181d;
-    --surface: #192127;
-    --raised: #222c33;
-    --ink: #e8edf0;
-    --muted: #9ba8b1;
-    --line: #34414a;
-    --line-soft: #26323a;
+    --rail: #0f151a;
+    --bg: #172027;
+    --surface: #212c35;
+    --raised: #2c3a45;
+    --well: #121a20;
+    --ink: #eaeff2;
+    --muted: #a3b0b9;
+    --line: #3c4b57;
+    --line-soft: #2a3640;
+    --lip: #0d1317;
     --match: #f5c431;
     --match-ink: #2b2100;
     --claim: #d5422e;
     --focus: #6cb0ff;
-    --on: #46b47b;
+    --on: #3fa86f;
     --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
   }
 }
@@ -89,14 +98,14 @@ p {
 h1 {
   font-size: var(--t-page);
   line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-weight: 720;
+  letter-spacing: -0.015em;
 }
 
 h2 {
   font-size: var(--t-title);
   line-height: 1.25;
-  font-weight: 650;
+  font-weight: 700;
 }
 
 h3 {
@@ -238,6 +247,20 @@ textarea {
   background: var(--raised);
 }
 
+/* In the dark, a box you type in sits below the page and a button sits above it, so the
+   two stop looking alike. In the light the well is the same white as a button. */
+input[type='text'],
+input[type='password'] {
+  background: var(--well);
+}
+
+@media (prefers-color-scheme: dark) {
+  input[type='text'],
+  input[type='password'] {
+    border-color: var(--line-soft);
+  }
+}
+
 input[type='number'] {
   width: 84px;
 }
@@ -327,6 +350,12 @@ textarea:hover {
   background: var(--line-soft);
 }
 
+@media (prefers-color-scheme: dark) {
+  .segmented {
+    background: var(--well);
+  }
+}
+
 .segmented button {
   min-height: 28px;
   padding: 0 var(--s3);
@@ -400,6 +429,7 @@ textarea:hover {
   gap: var(--s1);
   padding: var(--s4) var(--s3);
   border-right: 1px solid var(--line-soft);
+  background: var(--rail);
   -webkit-app-region: drag;
 }
 
@@ -418,7 +448,7 @@ textarea:hover {
   gap: var(--s2);
   padding: 0 var(--s2) var(--s4);
   font-family: var(--hand);
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.2;
 }
@@ -428,13 +458,13 @@ textarea:hover {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 32px;
+  min-height: 34px;
   padding: 0 var(--s2);
   border: 0;
   border-radius: 7px;
   background: transparent;
   text-align: left;
-  font-size: var(--t-label);
+  font-size: 14px;
   font-weight: 600;
   color: var(--muted);
   cursor: pointer;
@@ -442,13 +472,14 @@ textarea:hover {
 
 .nav:hover {
   color: var(--ink);
-  background: var(--line-soft);
+  background: color-mix(in srgb, var(--raised) 50%, transparent);
 }
 
+/* The page you are on is a tile lying on the rail. */
 .nav[aria-current='page'] {
   color: var(--ink);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line-soft);
+  background: var(--raised);
+  box-shadow: inset 0 -1px 0 var(--lip);
 }
 
 .count {
@@ -475,6 +506,25 @@ textarea:hover {
   font-size: var(--t-label);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The rail's last lines, when Dibs is replying by itself. */
+.rail-foot .by-itself {
+  display: block;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.rail-foot .by-itself b {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.rail-foot .by-itself .link {
+  margin-top: 2px;
+  font-weight: 600;
 }
 
 .rail-rule {
@@ -681,9 +731,15 @@ textarea:hover {
   padding-right: 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--raised);
+  background: var(--well);
   font-size: var(--t-small);
   color: var(--muted);
+}
+
+@media (prefers-color-scheme: dark) {
+  .amount {
+    border-color: var(--line-soft);
+  }
 }
 
 .amount:hover {
@@ -733,10 +789,9 @@ textarea:hover {
   color: var(--muted);
 }
 
-.service .interest-head .btn-quiet {
-  min-height: 28px;
+/* Quiet buttons have no edge, so the last one is pulled out until its words end where the rows end. */
+.service .interest-head .btn-quiet:last-child {
   margin-right: calc(-1 * var(--s2));
-  font-size: var(--t-small);
 }
 
 .service-body {
@@ -1002,24 +1057,33 @@ textarea:hover {
   height: 12px;
 }
 
-/* The little window. Its colours are fixed: it shows a theme, it does not follow one. */
+/* The little window. Its colours are fixed: it shows a theme, it does not follow one.
+   It has the three planes of the real one: the rail, the page and the panel beside it. */
 .mini {
-  --m-bg: #e9edee;
-  --m-rail: #dde3e5;
-  --m-ink: #18222b;
-  --m-tile: #cbd3d7;
+  --m-rail: #d8dfe2;
+  --m-bg: #eef1f2;
+  --m-surface: #f8fafa;
+  --m-raised: #ffffff;
+  --m-edge: #dbe1e4;
+  --m-ink: #131c23;
+  --m-nav: #a7b2b9;
+  --m-tile: #c2cbd0;
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template-columns: 30px 1fr;
+  grid-template-columns: 26px 1fr 26px;
   background: var(--m-bg);
 }
 
 .mini.is-dark {
-  --m-bg: #12181d;
-  --m-rail: #222c33;
-  --m-ink: #e8edf0;
-  --m-tile: #34414a;
+  --m-rail: #0f151a;
+  --m-bg: #172027;
+  --m-surface: #212c35;
+  --m-raised: #2c3a45;
+  --m-edge: #2a3640;
+  --m-ink: #eaeff2;
+  --m-nav: #3c4b57;
+  --m-tile: #3c4b57;
 }
 
 /* Half and half, for following the computer. */
@@ -1031,8 +1095,9 @@ textarea:hover {
   display: grid;
   align-content: start;
   gap: 4px;
-  padding: 9px 6px;
-  border-right: 1px solid var(--m-rail);
+  padding: 9px 5px;
+  border-right: 1px solid var(--m-edge);
+  background: var(--m-rail);
 }
 
 .mini-rail b {
@@ -1046,14 +1111,41 @@ textarea:hover {
 .mini-rail i {
   height: 3px;
   border-radius: 2px;
-  background: var(--m-tile);
+  background: var(--m-nav);
+}
+
+/* The page you are on: a lighter tile on the rail. */
+.mini-rail i:first-of-type {
+  height: 5px;
+  background: var(--m-raised);
 }
 
 .mini-body {
   display: grid;
   align-content: start;
   gap: 7px;
-  padding: 10px;
+  padding: 10px 8px;
+}
+
+.mini-side {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 5px;
+  border-left: 1px solid var(--m-edge);
+  background: var(--m-surface);
+}
+
+.mini-side b {
+  height: 15px;
+  border-radius: 3px;
+  background: var(--m-tile);
+}
+
+.mini-side i {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--m-nav);
 }
 
 .mini-body > i {
@@ -1069,9 +1161,9 @@ textarea:hover {
 }
 
 .mini-tiles i {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
   background: var(--m-tile);
 }
 
@@ -1150,6 +1242,12 @@ textarea:hover {
   background: var(--line-soft);
   outline: 1px solid rgb(0 0 0 / 0.08);
   outline-offset: -1px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .photo {
+    outline-color: rgb(255 255 255 / 0.08);
+  }
 }
 
 .photo img {
@@ -1389,7 +1487,7 @@ input[type='text'].claim-text {
   padding: 5px 6px;
   border: 1px solid var(--muted);
   border-radius: 8px;
-  background: var(--raised);
+  background: var(--well);
 }
 
 .people-find:focus-within {
@@ -1667,6 +1765,59 @@ input[type='text'].claim-text {
   margin-top: var(--s3);
 }
 
+/* Turning a wrong call into a rule, from the photo it was wrong about. */
+.teach {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.teach > .row {
+  flex-wrap: wrap;
+  gap: 0 var(--s1);
+  margin-left: calc(-1 * var(--s2));
+}
+
+.teach .btn-quiet {
+  min-height: 32px;
+  font-size: var(--t-label);
+}
+
+.teach-choices {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.teach-choices > .btn {
+  justify-content: flex-start;
+  height: auto;
+  min-height: 34px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  text-align: left;
+  white-space: normal;
+}
+
+.teach-never {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-label);
+}
+
+.teach-never label {
+  font-weight: 600;
+}
+
+/* The reason, where a photo's details list it. */
+.facts .why {
+  font-size: inherit;
+}
+
 .earlier-note {
   margin-top: var(--s4);
 }
@@ -1723,12 +1874,49 @@ input[type='text'].claim-text {
   font-weight: 600;
 }
 
-.interest-open span {
+/* The note beside the name. Only the note: a badge inside the name keeps its own colours. */
+.interest-open > span {
   overflow: hidden;
   font-size: var(--t-label);
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* What a row is set to. Quiet when it is the usual, ink when you changed it. */
+.interest-open > span.is-set {
+  color: var(--ink);
+}
+
+.interest-open > span.is-warn {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.interest-open > span.is-warn::before {
+  content: '! ';
+}
+
+.interest-head .btn-quiet {
+  flex: none;
+  min-height: 28px;
+  font-size: var(--t-small);
+}
+
+.interest.is-off .interest-open > span {
+  opacity: 0.75;
+}
+
+.interests + .interests {
+  margin-top: var(--s5);
+}
+
+/* A line under a list that says where the rest of it is decided. */
+.order {
+  margin-top: var(--s3);
+  max-width: 62ch;
+  font-size: var(--t-small);
+  color: var(--muted);
 }
 
 .interest.is-off .interest-open strong {
@@ -1746,7 +1934,8 @@ input[type='text'].claim-text {
 }
 
 .interest.is-open .chevron,
-.service.is-open .chevron {
+.service.is-open .chevron,
+.group.is-open .chevron {
   transform: rotate(90deg);
 }
 
@@ -1758,6 +1947,129 @@ input[type='text'].claim-text {
 
 .interest-body .segmented {
   justify-self: start;
+}
+
+/* What opens under a row: a label on the left, its control on the right. */
+.edit {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: var(--s3) var(--s4);
+  align-items: start;
+  padding: var(--s2) 0 var(--s5) 24px;
+}
+
+.edit > .label {
+  padding-top: 8px;
+}
+
+.edit > div > small,
+.edit > small {
+  display: block;
+  margin-top: 5px;
+  max-width: 54ch;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.edit .segmented {
+  justify-self: start;
+}
+
+.edit input[type='text'] {
+  width: 100%;
+}
+
+/* A box for a word or two. */
+.edit .is-short {
+  max-width: 180px;
+}
+
+.edit .end {
+  grid-column: 1 / -1;
+  margin-left: calc(-1 * var(--s2));
+}
+
+.group .edit {
+  padding-left: 48px;
+}
+
+/* A short list you type into: names, other spellings, words. One box, no Add button. */
+.tokens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  cursor: text;
+}
+
+@media (prefers-color-scheme: dark) {
+  .tokens {
+    border-color: var(--line-soft);
+  }
+}
+
+.tokens:hover {
+  border-color: var(--muted);
+}
+
+.tokens:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.token {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 2px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: var(--t-label);
+  cursor: default;
+}
+
+.token > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.token button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.token button:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+
+.tokens input[type='text'] {
+  flex: 1;
+  width: auto;
+  min-width: 110px;
+  min-height: 26px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: var(--t-label);
 }
 
 .character {
@@ -1858,28 +2170,343 @@ input[type='text'].claim-text {
   margin-top: var(--s3);
 }
 
-/* ------------------------------------------------------------ groups, activity */
+/* Pieces of the proposed What you collect page, ported with the rest of the redesign
+   (previews/src/proposed.css, part 4) so the page has its styles when it lands. */
 
-.group-search {
+/* The rule that sits above the list it governs. Plain rows, no box. */
+.rule {
+  margin-bottom: var(--s4);
+  border-top: 1px solid var(--line-soft);
+}
+
+.rule .setting-label small {
+  max-width: 58ch;
+}
+
+.rule .studs {
+  margin: 0 1px 2px;
+}
+
+.rule .studs i {
+  width: 7px;
+  height: 7px;
+  border-width: 1px;
+}
+
+.rule .amount input[type='number'] {
+  padding-left: 10px;
+  font-size: var(--t-body);
+  color: var(--ink);
+}
+
+.rule.is-off .amount input[type='number'],
+.rule.is-off .amount.budget input[type='text'] {
+  color: var(--muted);
+}
+
+/* The day's limit is a number box like the prices under it. */
+.rule .amount.budget {
+  width: 104px;
+}
+
+.rule .confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s3);
-  margin-bottom: var(--s4);
+  padding: var(--s3) 0;
+  font-size: var(--t-label);
 }
 
-.group-search input {
-  max-width: 300px;
+.rule .confirm p {
+  flex: 1 1 300px;
+  font-weight: 600;
 }
 
-.group .setting {
+/* Characters Dibs can tell apart: plain lines, changed when you click one. */
+.knows {
+  margin-top: 2px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.knows > button,
+.knows > form {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr);
+  gap: var(--s3);
+  width: 100%;
+  padding: 7px 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  background: none;
+  font-size: var(--t-label);
+  text-align: left;
+}
+
+.knows > button {
   cursor: pointer;
 }
 
-.group-fields {
+.knows > button:hover b {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.knows > button > span {
+  color: var(--muted);
+}
+
+.knows > form {
+  gap: var(--s2);
+  align-items: center;
+}
+
+.knows > form > .row {
+  grid-column: 1 / -1;
+}
+
+.fold {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 0 0;
+  border: 0;
+  background: none;
+  font-size: var(--t-label);
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold .chevron {
+  flex: none;
+  width: 12px;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 150ms ease-out;
+}
+
+.fold[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+
+.fold span {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fold b {
+  flex: none;
+}
+
+/* Typing a new one at the top of the list. */
+.adder {
+  position: relative;
+  display: flex;
+  gap: var(--s2);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.adder input[type='text'] {
+  flex: 1;
+}
+
+.suggest {
+  margin: calc(-1 * var(--s1)) 0 var(--s3);
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+}
+
+.suggest li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: var(--t-label);
+  font-weight: 600;
+}
+
+.suggest li {
+  cursor: pointer;
+}
+
+.suggest li[aria-selected='true'] {
+  background: var(--line-soft);
+}
+
+.suggest li span {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.suggest li.is-own {
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0 0 6px 6px;
+}
+
+/* Notes that say why. */
+.why {
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.why b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.inline-fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: 0 0 var(--s3) 24px;
+  font-size: var(--t-label);
+}
+
+.inline-fix p {
+  font-weight: 600;
+}
+
+.inline-fix p::before {
+  content: '! ';
+}
+
+.import {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  gap: var(--s2);
+  padding: var(--s4) 0;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  font-size: var(--t-label);
+}
+
+.import ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.import ul b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.pack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--s4);
-  padding: 0 0 var(--s4) 48px;
+  min-height: 56px;
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pack-row p {
+  font-size: var(--t-label);
+  color: var(--muted);
+}
+
+.keys {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px var(--s4);
+  margin: 0;
+  font-size: var(--t-label);
+}
+
+.keys dt {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.keys dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+.today {
+  margin-bottom: var(--s4);
+  font-size: var(--t-label);
+}
+
+.today b {
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ groups, activity */
+
+/* A heading inside one list: "Watching 2", "Your other 429 groups". */
+.subhead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding-bottom: var(--s1);
+  font-size: var(--t-label);
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.subhead span {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.subhead ~ .subhead,
+.rows + .subhead {
+  margin-top: var(--s5);
+}
+
+.find {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) 0 var(--s3);
+}
+
+.find input[type='text'] {
+  max-width: 300px;
+}
+
+.find .btn-quiet {
+  margin-left: auto;
+  margin-right: calc(-1 * var(--s2));
+}
+
+/* A group is a row like a series: its badge and name open it, the switch only switches. */
+.group .interest-open .who {
+  flex: 0 1 auto;
+  overflow: visible;
+  font-size: var(--t-body);
+  color: var(--ink);
+}
+
+/* With a note beside it, the name leaves the note some room. */
+.group .interest-open .who:not(:last-child) {
+  max-width: 60%;
+}
+
+.group .who strong {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* A group that is not watched has nothing to open. Its name keeps the same place, so
+   switching it on moves nothing. */
+.group .interest-open.is-plain {
+  cursor: default;
 }
 
 .log {
@@ -2093,6 +2720,7 @@ input[type='text'].claim-text {
 
 .tab[aria-current='true'] {
   color: var(--ink);
+  border-bottom-width: 2px;
   border-bottom-color: var(--ink);
 }
 
@@ -2127,6 +2755,12 @@ input[type='text'].claim-text {
 
 .account-list {
   margin: 0;
+}
+
+/* Practice or Live and the Listening switch share the account's own line. */
+.account .setting-control .setting-control {
+  margin-left: var(--s2);
+  cursor: pointer;
 }
 
 .account-more {
@@ -2266,7 +2900,7 @@ input[type='text'].claim-text {
   padding: var(--s2);
   border-radius: 10px;
   background: #fff;
-  color: #18222b;
+  color: #131c23;
   text-align: center;
   font-size: var(--t-label);
   outline: 1px solid rgb(0 0 0 / 0.1);
@@ -2274,11 +2908,11 @@ input[type='text'].claim-text {
 }
 
 .code-frame .muted {
-  color: #55626d;
+  color: #4c5963;
 }
 
 .code-frame .problem {
-  color: #18222b;
+  color: #131c23;
 }
 
 .code {

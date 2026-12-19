@@ -14,6 +14,8 @@ const MatchSchema = z.object({
  * and enums so it works as a structured-output schema.
  */
 export const VisionVerdictSchema = z.object({
+  /** False when the picture is not an offer at all: a summary of what was sold, a notice, a screenshot. */
+  forSale: z.boolean(),
   /** True when the seller wrote a number beside each figure. */
   numbered: z.boolean(),
   /** How the caption prices the photo, as far as it can be read. */
@@ -95,6 +97,7 @@ const NULLABLE_STRING = { anyOf: [{ type: 'string' }, { type: 'null' }] };
 export const VERDICT_JSON_SCHEMA = {
   type: 'object',
   properties: {
+    forSale: { type: 'boolean' },
     numbered: { type: 'boolean' },
     sale: { type: 'string', enum: ['single', 'each', 'set', 'unclear'] },
     figures: {
@@ -125,7 +128,7 @@ export const VERDICT_JSON_SCHEMA = {
       },
     },
   },
-  required: ['numbered', 'sale', 'figures'],
+  required: ['forSale', 'numbered', 'sale', 'figures'],
   additionalProperties: false,
 } as const;
 

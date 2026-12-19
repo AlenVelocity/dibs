@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { enabledInterests, isListedCharacter, normalize } from '../interests.ts';
+import { enabledInterests, normalize } from '../interests.ts';
 import type { Confidence } from '../types.ts';
 import type { VisionFigure, VisionProvider, VisionRequest, VisionResponse } from './provider.ts';
 
@@ -19,6 +19,8 @@ export interface StubTruth {
 export interface StubScene {
   numbered: boolean;
   figures: StubTruth[];
+  /** The picture is a summary of what was sold, or a notice: nothing in it is on offer. */
+  notForSale?: boolean;
 }
 
 /**
@@ -46,7 +48,7 @@ export class StubVisionProvider implements VisionProvider {
     const scene = this.scenes.get(imageHash(request.image.bytes));
     if (!scene) {
       return {
-        verdict: { numbered: false, sale: 'unclear', figures: [{ number: 1, crossedOut: false, identified: 'unclear', matches: [] }] },
+        verdict: { forSale: true, numbered: false, sale: 'unclear', figures: [{ number: 1, crossedOut: false, identified: 'unclear', matches: [] }] },
         usage: null,
       };
     }
@@ -58,17 +60,17 @@ export class StubVisionProvider implements VisionProvider {
             [candidate.name, ...candidate.aliases].some((name) => normalize(name) === series),
           )
         : undefined;
-      const wanted = interest && (interest.scope === 'any' || isListedCharacter(interest, truth.character));
+      // Like a model, it names the series and the character and leaves the person's rules to the app.
       return {
         number: index + 1,
         crossedOut: truth.crossedOut === true,
         identified: truth.series ? `${truth.character ?? 'Unknown character'} (${truth.series})` : (truth.label ?? 'unclear'),
-        matches: wanted
+        matches: interest
           ? [{ interestId: interest.id, character: truth.character, confidence: truth.confidence, reason: 'Matches the mock label for this photo.' }]
           : [],
       };
     });
     // The stub leaves pricing to the caption reader, as a cautious model would.
-    return { verdict: { numbered: scene.numbered, sale: 'unclear', figures }, usage: null };
+    return { verdict: { forSale: scene.notForSale !== true, numbered: scene.numbered, sale: 'unclear', figures }, usage: null };
   }
 }

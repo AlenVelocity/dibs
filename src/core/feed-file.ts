@@ -22,6 +22,8 @@ const FigureSchema = z.object({
   outcome: z.enum(['match', 'maybe', 'skip']),
   best: BestSchema.nullable(),
   price: z.number().nullable(),
+  // Feeds kept by an earlier build have no reasons. Nothing is made up for them.
+  rule: z.string().nullable().default(null),
 });
 
 const ClaimSchema = z.discriminatedUnion('kind', [
@@ -55,7 +57,12 @@ const ItemSchema = z.object({
   }),
   best: BestSchema.nullable(),
   note: z.string().nullable(),
-  availability: z.enum(['open', 'claimed-by-other', 'claimed-by-me', 'removed']),
+  why: z.string().nullable().default(null),
+  part: z
+    .object({ text: z.string(), amount: z.number(), numbers: z.array(z.number()), at: z.number(), practice: z.boolean() })
+    .nullable()
+    .default(null),
+  availability: z.enum(['open', 'claimed-by-other', 'claimed-by-me', 'removed', 'not-for-sale']),
   missed: z.boolean(),
   promptState: z.enum(['open', 'declined', 'expired', 'withdrawn', 'approved']).nullable(),
   claim: ClaimSchema.nullable(),

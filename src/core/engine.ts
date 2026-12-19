@@ -1,9 +1,9 @@
 import type { ApprovalGate } from './approval.ts';
-import { withinBudget, type BudgetClaim } from './budget.ts';
+import { money, withinBudget, type BudgetClaim } from './budget.ts';
 import type { Classifier } from './classifier.ts';
 import { decide } from './decide.ts';
-import { enabledInterests, type Profile } from './interests.ts';
-import { claimedNumbers, isAvailable, parseSale, priceAt, suggestClaim, wantedFigures } from './listing.ts';
+import { enabledInterests, hasBudgets, repliesByItself, type Profile } from './interests.ts';
+import { claimedNumbers, isAvailable, parseSale, priceAt, saysSummary, suggestClaim, wantedFigures } from './listing.ts';
 import { isClaimText, type Settings } from './settings.ts';
 import type { TransportReader } from './transport.ts';
 import {
@@ -27,6 +27,11 @@ export const CLOSED_UNANSWERED = 'Dibs was closed before you answered.';
 export const CLOSED_UNCHECKED = 'Dibs was closed before this photo was checked.';
 const MAX_ITEMS = 600;
 const MAX_FIGURES = 40;
+
+/** What a summary is called in the feed, and why Dibs left it alone. */
+const SUMMARY = 'A summary of what was sold';
+const SUMMARY_WHY = 'The caption says this is a summary, not something for sale. Dibs never asks about one or replies to it.';
+const NOT_AN_OFFER_WHY = 'Not something for sale. Dibs read this as a summary or a notice, so it did not ask.';
 
 /**
  * Makes a verdict safe to claim by: every figure needs its own positive
@@ -62,6 +67,14 @@ export interface EngineOptions {
    * budgets do nothing and everything is asked about.
    */
   onWithinBudget?: (item: ItemView, claim: BudgetClaim) => Promise<void>;
+  /**
+   * What is left of the day's limit for replies Dibs sends by itself. Null
+   * while it has stopped itself or the person paused it. Without this there
+   * is no limit to hold a reply against.
+   */
+  budgetRoom?: () => number | null;
+  /** The day's limit was the only thing that kept Dibs from replying to this photo by itself. */
+  onOverLimit?: (item: ItemView) => void;
 }
 
 export interface EngineSnapshot {
@@ -133,10 +146,11 @@ export class Engine {
     }
     if (item.claim?.kind === 'failed') return { ok: false, error: 'Your earlier reply may have been posted. Check the group.' };
     if (item.availability === 'removed') return { ok: false, error: 'The seller removed this photo.' };
+    if (item.availability === 'not-for-sale') return { ok: false, error: 'This is a summary of what was sold, not something for sale.' };
     if (item.availability !== 'open') return { ok: false, error: 'Someone else already claimed it.' };
     const group = this.options.settings().groups[item.ref.groupId];
     if (!group?.watching) return { ok: false, error: 'This group is switched off.' };
-    this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, group.claimText), true);
+    this.options.gate.openPrompt(item, this.suggestion(item, group.claimText), true);
     this.asked.add(item.id);
     item.promptState = 'open';
     this.changed();
@@ -189,6 +203,8 @@ export class Engine {
         item.status = 'unchecked';
         item.note = CLOSED_UNCHECKED;
       }
+      // A summary kept by an older Dibs, which took it for a sale, is set aside now.
+      if (item.availability === 'open' && !item.claim && saysSummary(item.sale.caption)) this.setAside(item);
       this.items.set(item.id, item);
       const seller = `${item.ref.groupId}|${item.ref.senderId}`;
       // The caption is read again, so a photo kept by an older Dibs, which took the seller's
@@ -227,17 +243,22 @@ export class Engine {
   }
 
   /**
-   * A reply within budget was not posted after all, for example because the
-   * day's limit was reached. If the photo is still up, the person is asked
-   * instead, so it is not passed over in silence.
+   * A reply within the person's price was not posted after all. Nothing is
+   * passed over in silence: the photo says why. A card is opened only when
+   * its Send could work. One that the same limit would refuse is not.
    */
   noteBudgetRefused(itemId: string, outcome: Extract<ClaimOutcome, { kind: 'refused' }>): void {
     const item = this.items.get(itemId);
     if (!item) return;
     item.claim = outcome;
-    item.note = `It was within your budget, but Dibs did not reply. ${REFUSAL_TEXT[outcome.reason]}`;
+    item.promptState = null;
+    item.note =
+      outcome.reason === 'daily-limit'
+        ? 'It was within your price, but today’s claim limit is reached, so nothing was sent. The limit is in Settings.'
+        : `It was within your price, but Dibs did not reply. ${REFUSAL_TEXT[outcome.reason]}`;
+    const fixable = outcome.reason === 'no-text' || outcome.reason === 'text-too-long';
     const group = this.options.settings().groups[item.ref.groupId];
-    if (this.listening && item.availability === 'open' && group?.watching) this.openPrompt(item, group.claimText);
+    if (fixable && this.listening && item.availability === 'open' && group?.watching) this.openPrompt(item, group.claimText);
     this.changed();
   }
 
@@ -262,20 +283,49 @@ export class Engine {
     this.changed();
   }
 
-  noteClaim(itemId: string, outcome: ClaimOutcome): void {
+  /**
+   * A reply went, or would have in practice, or may not have. `part` is given
+   * when Dibs replied by itself for some of the figures in a numbered photo:
+   * that is not the photo's one answer, and the person is asked about the rest.
+   */
+  noteClaim(itemId: string, outcome: ClaimOutcome, part?: BudgetClaim): void {
     const item = this.items.get(itemId);
     if (!item) return;
+    if (part?.partial && part.numbers && (outcome.kind === 'sent' || outcome.kind === 'practice')) {
+      this.notePart(item, outcome, part.numbers, part.amount);
+      return;
+    }
     item.claim = outcome;
     item.promptState = 'approved';
     if (outcome.kind === 'sent') {
-      item.availability = 'claimed-by-me';
       const claimed = claimedNumbers(outcome.text);
       for (const figure of item.figures) {
         if (isAvailable(figure) && (claimed.all || claimed.numbers.includes(figure.number))) figure.takenBy = 'me';
       }
+      item.availability = 'claimed-by-me';
     }
     if (outcome.kind === 'refused') item.note = REFUSAL_TEXT[outcome.reason];
     if (outcome.kind === 'failed') item.note = 'The reply may not have been posted. Check the group before trying anything else.';
+    this.changed();
+  }
+
+  private notePart(item: ItemView, outcome: Extract<ClaimOutcome, { kind: 'sent' | 'practice' }>, numbers: number[], amount: number): void {
+    const practice = outcome.kind === 'practice';
+    item.part = { text: outcome.text, amount, numbers, at: outcome.at, practice };
+    if (!practice) {
+      this.take(item, numbers, 'me');
+      if (!item.figures.some(isAvailable)) item.availability = 'claimed-by-me';
+    }
+    const left = wantedFigures(item.figures)
+      .map((figure) => figure.number)
+      .filter((number) => !numbers.includes(number));
+    const group = this.options.settings().groups[item.ref.groupId];
+    if (left.length > 0 && this.listening && item.availability === 'open' && group?.watching) {
+      const replied = practice ? `In practice Dibs would have replied “${outcome.text}” (${money(amount)}) by itself.` : `Dibs already replied “${outcome.text}” (${money(amount)}).`;
+      item.why = `${replied} This is for ${left.length === 1 ? 'number' : 'numbers'} ${left.join(' and ')}.`;
+      this.openPrompt(item, group.claimText);
+    }
+    this.noteLoss(item);
     this.changed();
   }
 
@@ -343,6 +393,8 @@ export class Engine {
       sale,
       best: null,
       note: null,
+      why: null,
+      part: null,
       availability: 'open',
       missed: false,
       promptState: null,
@@ -350,9 +402,12 @@ export class Engine {
       forwards: [],
       earlier: false,
     };
+    // The seller's summary of a sale is not an offer. It is kept in the feed and never looked at, asked about or replied to.
+    if (saysSummary(event.caption)) this.setAside(item);
     this.items.set(id, item);
     this.trim();
     this.changed();
+    if (item.availability === 'not-for-sale') return;
 
     const work = this.check(item, event.image).finally(() => this.pending.delete(work));
     this.pending.add(work);
@@ -378,6 +433,16 @@ export class Engine {
       item.note = `Could not check this photo: ${result.message}`;
     } else {
       const verdict = tidy(result.verdict);
+      if (!verdict.forSale) {
+        // Whoever looked at the photo says it is no offer. It is not asked about; it can still be replied to by hand, in case that was wrong.
+        item.status = 'skip';
+        const seen = describeVerdict(verdict);
+        item.identified = seen === 'unclear' ? 'A summary or a notice' : seen;
+        item.why = NOT_AN_OFFER_WHY;
+        this.early.delete(item.id);
+        this.changed();
+        return;
+      }
       const decision = decide(verdict, profile);
       item.status = decision.outcome;
       item.best = decision.best;
@@ -392,7 +457,10 @@ export class Engine {
         outcome: decision.figures[index]!.outcome,
         best: decision.figures[index]!.best,
         price: priceAt(item.sale, index),
+        rule: decision.figures[index]!.rule,
       }));
+      // When a rule of the person's own kept Dibs from asking, the photo says which.
+      if (decision.outcome !== 'match') item.why = item.figures.find((figure) => figure.rule && !figure.crossedOut)?.rule ?? null;
       if (decision.outcome !== 'match' && item.figures.some((figure) => figure.crossedOut && figure.outcome === 'match')) {
         item.note = 'The one you would want is already crossed out in this photo.';
       }
@@ -408,18 +476,18 @@ export class Engine {
       const group = this.options.settings().groups[item.ref.groupId];
       // A photo that finishes checking after listening was switched off does not ask, and is not replied to.
       if (this.listening && item.availability === 'open' && wantedFigures(item.figures).length > 0 && group?.watching) {
-        // A budget is looked at once, here. A caption the seller edits later only changes what is asked.
-        // The list is read again, so a budget changed or paused while the photo was being checked counts.
-        const budget = this.options.onWithinBudget ? withinBudget(item, this.options.profile(), group.claimText) : { claim: null, why: null };
-        if (budget.claim) {
-          // The budget is the answer, so there is no question. Whoever holds the send half replies.
-          item.promptState = 'approved';
-          const reply = this.options.onWithinBudget!(item, budget.claim)
+        // A price is looked at once, here. A caption the seller edits later only changes what is asked.
+        // The list is read again, so a price changed or switched off while the photo was being checked counts.
+        const claim = this.options.onWithinBudget ? this.budgetClaim(item, group.claimText) : null;
+        if (claim) {
+          item.why = claim.why;
+          // The price is the answer for these figures, so there is no question about them. Whoever holds the send half replies.
+          if (!claim.partial) item.promptState = 'approved';
+          const reply = this.options.onWithinBudget!(item, claim)
             .catch(() => undefined)
             .finally(() => this.pending.delete(reply));
           this.pending.add(reply);
         } else {
-          if (budget.why) item.note = budget.why;
           this.openPrompt(item, group.claimText);
         }
       }
@@ -457,9 +525,37 @@ export class Engine {
     else this.markGone(id, 'claimed-by-other', 'Someone else claimed it first.');
   }
 
+  /**
+   * The reply Dibs may post by itself for this photo, if any. Otherwise the
+   * photo is asked about, and `item.why` says what stopped it: the price, how
+   * sure Dibs is, the day's limit, or that replying by itself is off.
+   */
+  private budgetClaim(item: ItemView, claimWord: string): BudgetClaim | null {
+    const profile = this.options.profile();
+    if (!hasBudgets(profile)) return null;
+    const room = this.options.budgetRoom ? this.options.budgetRoom() : Infinity;
+    if (repliesByItself(profile) && room !== null) {
+      const decision = withinBudget(item, profile, claimWord, { room });
+      if (decision.overLimit) this.options.onOverLimit?.(item);
+      if (!decision.claim) item.why = decision.why;
+      return decision.claim;
+    }
+    // Not replying by itself now. The card still says what it would have done.
+    const would = withinBudget(item, profile, claimWord, { room: Infinity, rehearse: true });
+    if (!would.claim) item.why = would.why;
+    else if (repliesByItself(profile)) item.why = `${would.claim.within} Replying by itself is stopped, so Dibs is asking.`;
+    else item.why = `${would.claim.within} Dibs would have replied by itself.`;
+    return null;
+  }
+
+  /** What Dibs would reply for this photo now, leaving out numbers it has answered for already. */
+  private suggestion(item: ItemView, claimWord: string): string {
+    return suggestClaim(item.figures, item.sale, claimWord, item.part?.numbers);
+  }
+
   /** Asks about a photo: opens the question and lets the app know, so the card comes up. */
   private openPrompt(item: ItemView, claimWord: string): void {
-    const prompt = this.options.gate.openPrompt(item, suggestClaim(item.figures, item.sale, claimWord));
+    const prompt = this.options.gate.openPrompt(item, this.suggestion(item, claimWord));
     item.promptState = 'open';
     this.options.onPrompt?.(prompt, item);
   }
@@ -496,7 +592,7 @@ export class Engine {
           item.note = why;
         }
       } else {
-        this.options.gate.suggest(item.id, suggestClaim(item.figures, item.sale, claimWord));
+        this.options.gate.suggest(item.id, this.suggestion(item, claimWord));
       }
     }
     this.noteLoss(item);
@@ -518,8 +614,20 @@ export class Engine {
     if (!item) return;
     item.sale = parseSale(caption, Math.max(1, item.figures.length), item.sale.mode === 'unclear' ? undefined : item.sale.mode, this.captionContext(id));
     for (const [index, figure] of item.figures.entries()) figure.price = priceAt(item.sale, index);
-    if (item.promptState === 'open') this.options.gate.suggest(id, suggestClaim(item.figures, item.sale, claimWord));
+    if (item.promptState === 'open') this.options.gate.suggest(id, this.suggestion(item, claimWord));
     this.changed();
+  }
+
+  /** Marks a photo as the seller's summary: nothing in it is on offer, so nothing about it is wanted, asked or answered. */
+  private setAside(item: ItemView): void {
+    item.availability = 'not-for-sale';
+    item.status = 'skip';
+    item.identified = SUMMARY;
+    item.figures = [];
+    item.best = null;
+    item.missed = false;
+    item.note = null;
+    item.why = SUMMARY_WHY;
   }
 
   private markGone(id: string, availability: Exclude<Availability, 'open'>, why: string): void {

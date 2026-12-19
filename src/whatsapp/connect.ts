@@ -1,9 +1,11 @@
 import makeWASocket, {
   Browsers,
   downloadMediaMessage,
+  jidNormalizedUser,
   makeCacheableSignalKeyStore,
   proto,
   useMultiFileAuthState,
+  type GroupMetadata,
   type WAMessage,
   type WASocket,
 } from 'baileys';
@@ -84,6 +86,19 @@ async function downloadPicture(url: string): Promise<Uint8Array | null> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/**
+ * True while only admins can post in the group and this account is not one of them.
+ * A group whose own entry cannot be found counts as closed: better a reply that is not
+ * tried than one WhatsApp turns away.
+ */
+export function closedTo(group: Pick<GroupMetadata, 'announce' | 'participants'>, me: { id?: string; lid?: string } | undefined): boolean {
+  if (!group.announce) return false;
+  const same = (address: string | undefined) => (address ? jidNormalizedUser(address) : '');
+  const mine = new Set([same(me?.id), same(me?.lid)].filter(Boolean));
+  const self = group.participants.find((person) => [person.id, person.lid, person.phoneNumber].some((address) => mine.has(same(address))));
+  return !(self?.admin || self?.isAdmin || self?.isSuperAdmin);
+}
+
 /** A session's socket, narrowed to what the transport uses. */
 export async function openSocket(authDir: string): Promise<WaSocket> {
   const { socket } = await createSocket(authDir);
@@ -93,7 +108,9 @@ export async function openSocket(authDir: string): Promise<WaSocket> {
     connect: () => socket.connect(),
     destroy: () => socket.destroy(),
     logout: () => socket.logout(),
-    listGroups: async () => Object.values(await socket.groupFetchAllParticipating()).map((group) => ({ id: group.id, name: group.subject })),
+    listGroups: async () =>
+      Object.values(await socket.groupFetchAllParticipating()).map((group) => ({ id: group.id, name: group.subject, closed: closedTo(group, socket.user) })),
+    groupClosed: async (groupId) => closedTo(await socket.groupMetadata(groupId), socket.user),
     download: (message) => downloadMediaMessage(message, 'buffer', {}, { logger: log, reuploadRequest: socket.updateMediaMessage }),
     sendQuoted: async (groupId, text, quoted) => (await socket.sendMessage(groupId, { text }, { quoted }))?.key.id ?? null,
     findUser: async (phone) => (await socket.onWhatsApp(phone))?.find((found) => found.exists)?.jid ?? null,

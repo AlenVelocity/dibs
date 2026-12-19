@@ -57,6 +57,8 @@ export class MockTransport implements Transport {
   private readonly quotable = new Set<string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private nextSendError: { message: string; certain: boolean } | null = null;
+  /** Groups where only admins can post just now, as a sale group is between sales. */
+  readonly closed = new Set<string>();
 
   constructor(options: MockTransportOptions) {
     this.groups = options.groups;
@@ -89,6 +91,10 @@ export class MockTransport implements Transport {
   /** Makes a photo from an earlier launch quotable again, the way a kept original does for WhatsApp. */
   keep(ref: MessageRef): void {
     this.quotable.add(refKey(ref));
+  }
+
+  async closedToMe(groupId: string): Promise<boolean> {
+    return this.closed.has(groupId);
   }
 
   async sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }> {

@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ClaimBox, FigureList, itemName, PeoplePicker, PriceTag, Studs } from './components.tsx';
+import { ClaimBox, FigureList, itemName, PeoplePicker, PriceTag, Studs, Why } from './components.tsx';
 import { dibs, useAppState, useNow } from './state.ts';
 import type { ItemView } from '../core/types.ts';
 import { mediaUrl, nextAsking } from '../shared/api.ts';
@@ -128,6 +128,8 @@ function PromptCard() {
             <span className="clip">{from}</span>
           </p>
         </div>
+        {/* What kept Dibs from replying by itself, or which rule brought the photo here. */}
+        {item.why && !choosing && <Why text={item.why} />}
         <ClaimBox
           key={prompt.id}
           accountId={account.account.id}

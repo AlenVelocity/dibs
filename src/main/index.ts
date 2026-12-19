@@ -1,13 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protocol, safeStorage, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import QRCode from 'qrcode';
+import { money } from '../core/budget.ts';
 import { Classifier } from '../core/classifier.ts';
 import { createDibs } from '../core/compose.ts';
 import { packFeed, readFeed } from '../core/feed-file.ts';
 import { DEMO_ACCOUNTS, DEMO_CONTACTS, demoImages, demoPicture, demoScenario, teachDemo, type DemoAccount } from '../core/demo.ts';
-import { emptyProfile, normalize, ProfileSchema, withoutBudgets, type Profile } from '../core/interests.ts';
+import { addShared, emptyProfile, findKnownSeries, previewShared, ProfileSchema, withoutBudgets, type Profile } from '../core/interests.ts';
 import { MockTransport } from '../core/mock-transport.ts';
 import { addContacts, emptyPeople, everyone, MAX_PICKED, noteRecent, PeopleFileSchema, recentPeople, type PeopleFile, type Person } from '../core/people.ts';
 import { PictureIndexSchema, pictureKey, PictureStore, type PictureIndex, type PictureKind } from '../core/pictures.ts';
@@ -21,6 +22,7 @@ import {
   type AccountSettings,
   type SharedSettings,
 } from '../core/settings.ts';
+import { localDay, SpendFileSchema, SpendLedger } from '../core/spend.ts';
 import type { Transport } from '../core/transport.ts';
 import type { AuditEntry, AuditLog, ClaimOutcome, ForwardOutcome, GroupInfo, ItemImage, ItemView } from '../core/types.ts';
 import { AllFailedError, ChainVisionProvider, NoServiceError, type ChainLink } from '../core/vision/chain.ts';
@@ -29,17 +31,19 @@ import { checkFailureText, keyCheckText } from '../core/vision/failure.ts';
 import { isVisionService, VISION_CATALOGUE, VISION_SERVICES, type VisionService } from '../core/vision/models.ts';
 import { VisionServiceError, type VisionProvider } from '../core/vision/provider.ts';
 import { StubVisionProvider } from '../core/vision/stub.ts';
+import { suggestCharacters } from '../core/vision/suggest.ts';
 import {
   nextAsking,
   type AccountInfo,
   type AppState,
-  type Asking,
+  type ImportPreview,
   type KeyTestResult,
   type LinkingView,
   type PeopleList,
   type SaveResult,
+  type SuggestResult,
 } from '../shared/api.ts';
-import { itemName, priceLabel } from '../shared/naming.ts';
+import { itemName } from '../shared/naming.ts';
 import { BaileysTransport } from '../whatsapp/baileys-transport.ts';
 import { beginLink, openSocket } from '../whatsapp/connect.ts';
 import { KeptOriginals } from '../whatsapp/originals.ts';
@@ -66,6 +70,25 @@ function readJson<T>(path: string, parse: (raw: unknown) => T, fallback: () => T
     renameSync(path, `${path}.unreadable-${Date.now()}`);
     return fallback();
   }
+}
+
+/**
+ * What you collect. A list saved by an earlier build is read into today's
+ * shape and written back, and the file as it was is kept beside it, untouched.
+ */
+function readProfile(): Profile {
+  const path = profileFile();
+  const read = readJson(path, (raw) => ({ data: ProfileSchema.parse(raw), old: (raw as { version?: unknown }).version !== 2 }), () => null);
+  if (!read) return emptyProfile();
+  if (read.old) {
+    try {
+      copyFileSync(path, join(dataDir(), 'interests.before-v2.json'));
+      writeJson(path, read.data);
+    } catch {
+      // The list is read the same way next time, so nothing is lost if this could not be written.
+    }
+  }
+  return read.data;
 }
 
 function writeJson(path: string, value: unknown): void {
@@ -190,6 +213,8 @@ class PhotoStore {
  */
 const profileFile = () => join(dataDir(), 'interests.json');
 const settingsFile = () => join(dataDir(), 'settings.json');
+/** What Dibs has spent by itself today. One file for the computer, so every account counts against the one limit. */
+const spendFile = () => join(dataDir(), 'spend.json');
 /** One encrypted key per service. Claude's keeps the name it had when it was the only one. */
 const keyFile = (service: VisionService) => join(dataDir(), service === 'anthropic' ? 'vision-key.bin' : `vision-key-${service}.bin`);
 const readKey = async (service: VisionService): Promise<string> => (await safeStorage.decryptStringAsync(readFileSync(keyFile(service)))).result;
@@ -237,6 +262,11 @@ const sessions = new Map<string, Session>();
 const opening = new Set<string>();
 let shared: SharedSettings = defaultSharedSettings();
 let profile: Profile = emptyProfile();
+let spend = new SpendLedger();
+/** A shared list the person picked and has not yet said yes or no to. */
+let pendingImport: Profile | null = null;
+/** The day each account was last told that its claim limit held a reply back, so it is said once a day. */
+const toldClaimLimit = new Map<string, string>();
 let mainWindow: BrowserWindow | null = null;
 let promptWindow: BrowserWindow | null = null;
 let practiceRuns = 0;
@@ -413,6 +443,8 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
     if (!canSend) settings.mode = 'practice';
     const media = new PhotoStore(join(dir, 'photos'));
     const audit = new FileAuditLog(join(dir, 'activity.jsonl'));
+    // The times of posted replies, so today's count is still right after the app is closed and opened.
+    const claimsFile = join(dir, 'claims.json');
     const peopleFile = join(dir, 'people.json');
     const people = readJson(peopleFile, (raw) => PeopleFileSchema.parse(raw), emptyPeople);
     // A practice account has a made-up address book, so searching it can be tried.
@@ -483,7 +515,21 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
         onPrompt: () => {
           if (shared.prompt.sound && !QUIET) shell.beep();
         },
-        onBudgetClaim: tellBudgetClaim,
+        spend,
+        sentTimes: {
+          load: () => readJson(claimsFile, (raw) => (raw as { sent: number[] }).sent.filter((at) => Number.isFinite(at)), () => []),
+          save: (sent) => {
+            if (sessions.has(account.id)) writeJson(claimsFile, { sent });
+          },
+        },
+        onBudgetClaim: (item, outcome, cost) => {
+          tellBudgetClaim(account.id, item, outcome, cost);
+          scheduleBroadcast();
+        },
+        onDayLimit: (_item, cost) => {
+          tell('Dibs is asking you again', cost.today >= cost.limit ? `Today’s ${money(cost.limit)} is used up.` : `${money(cost.today)} of today’s ${money(cost.limit)} is used, and the next one would go over.`);
+          scheduleBroadcast();
+        },
       }),
       ticker: setInterval(() => opened.dibs.engine.tick(), 1000),
     };
@@ -649,22 +695,34 @@ function adoptGroups(target: Session, groups: GroupInfo[]): void {
   scheduleBroadcast();
 }
 
-/**
- * Dibs replied without asking, because a figure was within budget. There was
- * no card, so the computer's own notification says what was just claimed. A
- * reply that was held back needs none: the card comes up and asks instead.
- */
-function tellBudgetClaim(item: ItemView, outcome: ClaimOutcome): void {
-  if (QUIET || outcome.kind === 'refused' || !Notification.isSupported()) return;
-  const title =
-    outcome.kind === 'sent'
-      ? `Dibs replied “${outcome.text}” for you`
-      : outcome.kind === 'practice'
-        ? `Practice: Dibs would have replied “${outcome.text}”`
-        : 'Dibs tried to reply and may not have. Check the group';
-  const notice = new Notification({ title, body: [itemName(item), priceLabel(item.sale), item.groupName].filter(Boolean).join(' · '), silent: !shared.prompt.sound });
+/** One of the computer's own notifications. Pressing it brings the main window up. */
+function tell(title: string, body: string): void {
+  if (QUIET || !Notification.isSupported()) return;
+  const notice = new Notification({ title, body, silent: !shared.prompt.sound });
   notice.on('click', () => showMainWindow());
   notice.show();
+}
+
+/**
+ * Dibs replied without asking, because a figure was within the person's
+ * price. There was no card, so the computer's own notification says what was
+ * just claimed and what the day has come to. When the day's claim limit held
+ * the reply back, that is said too, once a day: no card comes up for it,
+ * because its Send would be refused by the same limit.
+ */
+function tellBudgetClaim(accountId: string, item: ItemView, outcome: ClaimOutcome, cost: { amount: number; today: number; limit: number | null }): void {
+  const about = `${itemName(item)}, ${money(cost.amount)}. ${item.groupName}.`;
+  if (outcome.kind === 'refused') {
+    const today = localDay(Date.now());
+    if (outcome.reason !== 'daily-limit' || toldClaimLimit.get(accountId) === today) return;
+    toldClaimLimit.set(accountId, today);
+    return tell('Dibs did not reply', `${about} Today’s claim limit is reached.`);
+  }
+  if (outcome.kind === 'sent') {
+    return tell(`Dibs replied “${outcome.text}”`, cost.limit === null ? about : `${about} ${money(cost.today)} of ${money(cost.limit)} today.`);
+  }
+  if (outcome.kind === 'practice') return tell(`Practice: Dibs would have replied “${outcome.text}”`, about);
+  tell('Dibs tried to reply and may not have', `${about} Check the group. Dibs has stopped replying by itself.`);
 }
 
 /** Stops reading the account's groups and closes anything it was asking. The feed stays. */
@@ -770,10 +828,12 @@ function state(): AppState {
       liveAvailable: session.canSend,
       practiceRunning: session.practiceRunning,
       problem: session.problem,
+      claimsToday: session.dibs.claimsToday(),
     })),
     linking: linking?.view ?? null,
     profile,
     settings: shared,
+    byItself: byItselfNow(),
     vision: {
       keys: Object.fromEntries(VISION_SERVICES.map((id) => [id, existsSync(keyFile(id))])) as Record<VisionService, boolean>,
       failing: { ...failing },
@@ -781,6 +841,13 @@ function state(): AppState {
       spentUsd: real?.spentUsd ?? 0,
     },
   };
+}
+
+/** Today's replies by itself. Real ones when an account is live. With none live, the practice ones. */
+function byItselfNow(): AppState['byItself'] {
+  const practice = ![...sessions.values()].some((session) => session.settings.mode === 'live');
+  const { total, count } = spend.today(practice);
+  return { spent: total, count, practice, limitReached: !practice && spend.limitReachedToday, stopped: spend.stopped };
 }
 
 function broadcast(): void {
@@ -808,7 +875,11 @@ async function start(): Promise<void> {
   mkdirSync(dataDir(), { recursive: true });
   shared = readJson(settingsFile(), (raw) => SharedSettingsSchema.parse(raw), defaultSharedSettings);
   applyAppearance();
-  profile = readJson(profileFile(), (raw) => ProfileSchema.parse(raw), emptyProfile);
+  profile = readProfile();
+  spend = new SpendLedger({
+    load: () => readJson(spendFile(), (raw) => SpendFileSchema.parse(raw), () => null),
+    save: (file) => writeJson(spendFile(), file),
+  });
 
   // Only our own two windows may call in, and they cannot navigate elsewhere.
   const handle = <Args extends unknown[], Result>(channel: string, fn: (...args: Args) => Result | Promise<Result>) => {
@@ -1035,7 +1106,7 @@ async function start(): Promise<void> {
     return { ok: true };
   });
 
-  handle('profile:import', async (): Promise<SaveResult | null> => {
+  handle('profile:import', async (): Promise<ImportPreview | { ok: false; error: string } | null> => {
     const result = await dialog.showOpenDialog({
       title: 'Add a shared collection',
       filters: [{ name: 'Dibs collection', extensions: ['json'] }],
@@ -1045,21 +1116,66 @@ async function start(): Promise<void> {
     if (result.canceled || !path) return null;
     try {
       const raw = JSON.parse(readFileSync(path, 'utf8')) as { profile?: unknown };
-      // A file can add things to look for. It can never add a budget, which would let it spend for the person.
+      // A file can add things to look for. It can never add a price or switch replying on, which would let it spend for the person.
       const incoming = withoutBudgets(ProfileSchema.parse(raw.profile ?? raw));
-      // Adds what is new and leaves the person's own entries as they are.
-      const have = new Set(profile.interests.map((interest) => interest.id));
-      const lookalikes = new Set(profile.lookalikes.map(normalize));
-      profile = ProfileSchema.parse({
-        ...profile,
-        interests: [...profile.interests, ...incoming.interests.filter((interest) => !have.has(interest.id))],
-        lookalikes: [...profile.lookalikes, ...incoming.lookalikes.filter((label) => !lookalikes.has(normalize(label)))],
-      });
-      writeJson(profileFile(), profile);
-      scheduleBroadcast();
-      return { ok: true };
+      // Nothing is added yet. The person sees what it would do first.
+      const preview = previewShared(profile, incoming);
+      pendingImport = incoming;
+      return {
+        ok: true,
+        file: basename(path),
+        series: incoming.interests.length,
+        adds: preview.adds.map((interest) => interest.name),
+        skips: preview.skips.map((interest) => interest.name),
+        never: preview.never.length,
+      };
     } catch {
       return { ok: false, error: 'That file is not a Dibs collection.' };
+    }
+  });
+
+  handle('profile:import-confirm', (): SaveResult => {
+    if (!pendingImport) return { ok: false, error: 'Choose the file again.' };
+    // Adds what is new and leaves the person's own entries, prices and switch as they are.
+    const next = ProfileSchema.safeParse(addShared(profile, pendingImport));
+    pendingImport = null;
+    if (!next.success) return { ok: false, error: 'That would make the list too long to save.' };
+    profile = next.data;
+    writeJson(profileFile(), profile);
+    scheduleBroadcast();
+    return { ok: true };
+  });
+
+  handle('profile:import-cancel', () => {
+    pendingImport = null;
+  });
+
+  // Stopping is kept apart from the switch: the prices and the switch stay as the person set them.
+  handle('byitself:pause', () => {
+    spend.stop('paused');
+    scheduleBroadcast();
+  });
+  handle('byitself:resume', () => {
+    spend.resume();
+    scheduleBroadcast();
+  });
+
+  handle('series:suggest', async (series: string, aliases: string[]): Promise<SuggestResult> => {
+    const name = String(series).trim().slice(0, 80);
+    if (!name) return { ok: false, error: 'Give the series a name first.' };
+    // A series the starter packs know is answered from them, without asking anyone.
+    const known = findKnownSeries(name);
+    if (known) return { ok: true, characters: structuredClone(known.characters), from: 'Dibs' };
+    const service = shared.vision.order.find((id) => existsSync(keyFile(id)));
+    if (!service) return { ok: false, error: 'This needs an API key. Add one in Settings.' };
+    const model = shared.vision.models[service];
+    try {
+      const characters = await suggestCharacters({ service, model, apiKey: await readKey(service) }, name, (Array.isArray(aliases) ? aliases : []).map(String));
+      if (characters.length === 0) return { ok: false, error: `${VISION_CATALOGUE[service].name} does not know that series. Add the characters yourself.` };
+      return { ok: true, characters, from: VISION_CATALOGUE[service].name };
+    } catch (error) {
+      if (error instanceof VisionServiceError) return { ok: false, error: keyCheckText(error, service, model) };
+      return { ok: false, error: 'No usable answer came back. Try again, or add the characters yourself.' };
     }
   });
 
@@ -1118,7 +1234,7 @@ function load(window: BrowserWindow, page: 'index' | 'prompt'): void {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
-const backgroundColor = () => (nativeTheme.shouldUseDarkColors ? '#12181d' : '#e9edee');
+const backgroundColor = () => (nativeTheme.shouldUseDarkColors ? '#172027' : '#eef1f2');
 
 /** Light, dark or the computer's own setting. The pages follow it through prefers-color-scheme. */
 function applyAppearance(): void {

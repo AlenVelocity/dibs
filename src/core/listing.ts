@@ -118,6 +118,18 @@ function splitItemNo(text: string, after: number | null): Split {
 }
 
 /**
+ * True when the caption itself says the picture is a summary of what was sold,
+ * and so not an offer: "Summary of 18th December (Lot 2612/075)". Sellers post
+ * these after a sale, as one sheet of everything that went and to whom. The
+ * rule is kept to captions that open with the word, or say "summary of", so a
+ * price with a stray word in it is still read as a price.
+ */
+export function saysSummary(caption: string | null | undefined): boolean {
+  const text = (caption ?? '').trim();
+  return /^[^\p{L}\p{N}]*(summary|summaries|recap)\b/iu.test(text) || /\bsummary\s+of\b/i.test(text);
+}
+
+/**
  * Works out how a photo is priced from its caption and how many figures it
  * shows. When the caption does not settle it, `hint` (the vision step's own
  * reading of the caption) is used. `sure` in the answer says whether the
@@ -195,9 +207,12 @@ export const wantedFigures = (figures: FigureView[]): FigureView[] =>
  * What to reply to claim the wanted figures: the group's claim word, plus the
  * figure numbers when the photo holds several that are sold separately.
  */
-export function suggestClaim(figures: FigureView[], sale: Sale, claimWord: string): string {
+export function suggestClaim(figures: FigureView[], sale: Sale, claimWord: string, answered: readonly number[] = []): string {
   if (figures.length <= 1 || sale.mode === 'set') return claimWord;
-  const numbers = wantedFigures(figures).map((figure) => figure.number);
+  // `answered` are numbers a reply has gone for already, so they are not named again.
+  const numbers = wantedFigures(figures)
+    .map((figure) => figure.number)
+    .filter((number) => !answered.includes(number));
   return numbers.length > 0 ? `${claimWord} ${numbers.join(' ')}` : claimWord;
 }
 

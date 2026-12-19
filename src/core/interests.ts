@@ -4,9 +4,20 @@ import { z } from 'zod';
  * What a person collects. This is data the user edits and can share as a file;
  * the vision prompt and the match rules are generated from it, so no series or
  * character name is written into code outside the starter packs below.
+ *
+ * The rules, in the order they are applied to a figure:
+ *
+ *   1. a series that is switched off finds nothing;
+ *   2. anything on "Never these" is skipped, wherever it turns up;
+ *   3. a series' own exceptions are skipped, in that series only;
+ *   4. a series set to "Only these" asks about the characters named and
+ *      nobody else;
+ *   5. how sure Dibs is decides whether to interrupt;
+ *   6. the price decides whether Dibs may reply by itself.
  */
 
 const text = (max: number) => z.string().trim().max(max);
+const names = z.array(text(80).min(1)).max(60).default([]);
 
 /**
  * The most the person will pay for something without being asked first, in
@@ -20,59 +31,119 @@ export const CharacterSchema = z.object({
   cues: text(240).default(''),
 });
 
-export const InterestSchema = z
-  .object({
-    id: z.string().min(1).max(60),
-    name: text(80).min(1),
-    aliases: z.array(text(60).min(1)).max(20).default([]),
-    enabled: z.boolean().default(true),
-    /** 'any': every character from the series. 'listed': only the ones named. */
-    scope: z.enum(['any', 'listed']).default('any'),
-    characters: z.array(CharacterSchema).max(60).default([]),
-    notes: text(400).default(''),
-    /** A budget for anything from this series. */
-    budget,
-  })
-  .refine((interest) => interest.scope === 'any' || interest.characters.length > 0, {
-    message: 'Add at least one character, or switch to "any character".',
-    path: ['characters'],
-  });
+export const InterestSchema = z.object({
+  id: z.string().min(1).max(60),
+  name: text(80).min(1),
+  aliases: z.array(text(60).min(1)).max(20).default([]),
+  enabled: z.boolean().default(true),
+  /** 'all': everything from the series. 'only': just the characters named in `only`. */
+  want: z.enum(['all', 'only']).default('all'),
+  /** The characters asked about when `want` is 'only'. Kept when it is not, so switching back loses nothing. */
+  only: names,
+  /** Characters skipped in this series when `want` is 'all'. */
+  except: names,
+  /** Who Dibs can tell apart by sight. It helps recognise the series and never limits what is asked about. */
+  characters: z.array(CharacterSchema).max(60).default([]),
+  /** Anything else, in the person's own words. The model reads it; no rule is made from it. */
+  hint: text(400).default(''),
+  /** The most to pay for anything from this series without being asked. */
+  budget,
+});
 
 export const PROMPT_AT = ['certain', 'likely', 'possible'] as const;
 
-export const ProfileSchema = z
-  .object({
-    version: z.literal(1),
-    interests: z.array(InterestSchema).max(80),
-    /** Things that get mistaken for the above and are never wanted. */
-    lookalikes: z.array(text(80).min(1)).max(60),
-    /** The lowest confidence that interrupts with a prompt. */
-    promptAt: z.enum(PROMPT_AT),
-    /** Off pauses every budget at once without losing them, so Dibs asks about everything again. */
-    budgetsOn: z.boolean().default(true),
-  })
-  .refine((profile) => new Set(profile.interests.map((i) => i.id)).size === profile.interests.length, {
-    message: 'Two interests share the same id.',
-    path: ['interests'],
+/** What a list saved before the rules above existed is given as a day's limit, when it was already replying by itself. */
+export const ASSUMED_DAY_LIMIT = 3000;
+
+/**
+ * Reads a list saved by an earlier build. Nothing is dropped: "any character"
+ * becomes Everything with the characters kept to recognise the series by,
+ * "only the ones I list" becomes Only these with the same names and the same
+ * descriptions, look-alikes become Never these, and the note becomes the hint.
+ */
+function upgrade(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || (raw as { version?: unknown }).version !== 1) return raw;
+  const old = raw as { interests?: unknown; lookalikes?: unknown; promptAt?: unknown; budgetsOn?: unknown };
+  const interests = (Array.isArray(old.interests) ? old.interests : []).map((entry: Record<string, unknown>): Record<string, unknown> => {
+    const characters = Array.isArray(entry['characters']) ? (entry['characters'] as { name?: unknown }[]) : [];
+    const { scope, notes, ...rest } = entry;
+    return {
+      ...rest,
+      want: scope === 'listed' ? 'only' : 'all',
+      only: scope === 'listed' ? characters.map((character) => character.name) : [],
+      except: [],
+      hint: notes ?? '',
+    };
   });
+  // Replying by itself now needs a limit for the day. A list that was already doing it keeps going, with one.
+  const replying = old.budgetsOn !== false && interests.some((entry) => entry['enabled'] !== false && typeof entry['budget'] === 'number');
+  return {
+    version: 2,
+    interests,
+    never: old.lookalikes ?? [],
+    promptAt: old.promptAt,
+    budgetsOn: replying,
+    dayLimit: replying ? ASSUMED_DAY_LIMIT : null,
+    dayLimitAssumed: replying,
+  };
+}
+
+export const ProfileSchema = z.preprocess(
+  upgrade,
+  z
+    .object({
+      version: z.literal(2),
+      interests: z.array(InterestSchema).max(80),
+      /** Never wanted, wherever they turn up, even inside a series that is. */
+      never: z.array(text(80).min(1)).max(60).default([]),
+      /** The lowest confidence that interrupts with a prompt. */
+      promptAt: z.enum(PROMPT_AT),
+      /** Whether Dibs may reply by itself at all. Off keeps every price, and Dibs asks about everything. */
+      budgetsOn: z.boolean().default(false),
+      /** The most Dibs may spend by itself in a day. Without one it never replies by itself. */
+      dayLimit: z.number().int().min(1).max(100_000_000).nullable().default(null),
+      /** True until the person has seen that the day's limit was filled in for them. */
+      dayLimitAssumed: z.boolean().default(false),
+    })
+    .refine((profile) => new Set(profile.interests.map((i) => i.id)).size === profile.interests.length, {
+      message: 'Two interests share the same id.',
+      path: ['interests'],
+    }),
+);
 
 export type Character = z.infer<typeof CharacterSchema>;
 export type Interest = z.infer<typeof InterestSchema>;
 export type Profile = z.infer<typeof ProfileSchema>;
 
 export const emptyProfile = (): Profile => ({
-  version: 1,
+  version: 2,
   interests: [],
-  lookalikes: [],
+  never: [],
   promptAt: 'likely',
-  budgetsOn: true,
+  budgetsOn: false,
+  dayLimit: null,
+  dayLimitAssumed: false,
+});
+
+/** A series as it is first added: everything from it, nothing else said yet. */
+export const newInterest = (id: string, name: string): Interest => ({
+  id,
+  name,
+  aliases: [],
+  enabled: true,
+  want: 'all',
+  only: [],
+  except: [],
+  characters: [],
+  hint: '',
+  budget: null,
 });
 
 export const normalize = (value: string): string =>
   value
     .toLowerCase()
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
@@ -87,52 +158,106 @@ export function slugify(name: string, taken: Iterable<string> = []): string {
 export const enabledInterests = (profile: Profile): Interest[] =>
   profile.interests.filter((interest) => interest.enabled);
 
-/** True when `character` names one of the interest's listed characters. */
-export function isListedCharacter(interest: Interest, character: string | null): boolean {
-  if (!character) return false;
-  const wanted = normalize(character);
-  if (!wanted) return false;
-  return interest.characters.some((entry) => {
-    const name = normalize(entry.name);
-    return name === wanted || name.includes(wanted) || wanted.includes(name);
-  });
+/**
+ * True when `phrase` appears in `text` as whole words, in order. "Link" is in
+ * "Dark Link" and not in "Linkin Park".
+ */
+export function hasWords(text: string | null | undefined, phrase: string): boolean {
+  const wanted = normalize(phrase);
+  if (!wanted || !text) return false;
+  return ` ${normalize(text)} `.includes(` ${wanted} `);
 }
+
+/** True when two names are the same, or one is the other with more words: "Cloud" and "Cloud Strife". */
+export const sameName = (a: string | null | undefined, b: string): boolean => !!a && (hasWords(a, b) || hasWords(b, a));
+
+/** The entry on Never these that any of `texts` names, if one does. */
+export function onNever(profile: Profile, ...texts: (string | null | undefined)[]): string | null {
+  return profile.never.find((label) => texts.some((text) => hasWords(text, label))) ?? null;
+}
+
+/** The entry on Never these that is this series itself, by its name or another name for it. A series like that finds nothing. */
+export function neverBlocks(profile: Profile, interest: Interest): string | null {
+  const own = [interest.name, ...interest.aliases].map(normalize);
+  return profile.never.find((label) => own.includes(normalize(label))) ?? null;
+}
+
+/** True when `character` is one of the characters the series is set to ask about. */
+export const isAskedFor = (interest: Interest, character: string | null): boolean =>
+  interest.only.some((name) => sameName(character, name));
+
+/** The characters with a description: the ones Dibs can tell apart by sight. */
+export const knownBySight = (interest: Interest): Character[] => interest.characters.filter((character) => character.cues.trim() !== '');
+
+/** True when a price is set on a series that is being looked for, whether or not Dibs may use it. */
+export const hasBudgets = (profile: Profile): boolean => enabledInterests(profile).some((interest) => interest.budget !== null);
+
+/** True when Dibs may reply by itself: the switch is on, a series has a price, and there is a limit for the day. */
+export const repliesByItself = (profile: Profile): boolean => profile.budgetsOn && profile.dayLimit !== null && hasBudgets(profile);
 
 /**
  * The most to pay for a figure from this series without asking. Null when the
- * series has no budget, is not being looked for, or budgets are paused.
+ * series has no price, is not being looked for, or Dibs is not replying by
+ * itself. `rehearse` answers as if it were, to say what it would have done.
  */
-export function budgetFor(profile: Profile, interestId: string): number | null {
-  if (!profile.budgetsOn) return null;
+export function budgetFor(profile: Profile, interestId: string, rehearse = false): number | null {
+  if (!rehearse && !repliesByItself(profile)) return null;
   return enabledInterests(profile).find((candidate) => candidate.id === interestId)?.budget ?? null;
 }
 
-/** True when a budget is set on a series that is being looked for, paused or not. */
-export const hasBudgets = (profile: Profile): boolean => enabledInterests(profile).some((interest) => interest.budget !== null);
-
 /**
- * The same list with no budgets. A budget lets Dibs commit to buying, so it
- * never travels in a shared file: each person sets their own.
+ * The same list with no prices and replying by itself off. A price lets Dibs
+ * commit to buying, so it never travels in a shared file: each person sets
+ * their own, and switches it on themselves.
  */
 export const withoutBudgets = (profile: Profile): Profile => ({
   ...profile,
-  budgetsOn: true,
+  budgetsOn: false,
+  dayLimit: null,
+  dayLimitAssumed: false,
   interests: profile.interests.map((interest) => ({ ...interest, budget: null })),
 });
 
 /** A plain-language reason the profile cannot be saved yet, or null if it can. */
 export function describeProblem(profile: Profile): string | null {
-  for (const entry of profile.interests) {
-    if (!entry.name.trim()) return 'Give every series a name.';
-    if (entry.characters.some((character) => !character.name.trim())) {
-      return `Name every character under ${entry.name}, or remove the empty row.`;
-    }
-    if (entry.scope === 'listed' && entry.characters.length === 0) {
-      return `${entry.name} is set to "only the characters I list" but has none listed.`;
-    }
-  }
+  if (profile.interests.some((entry) => !entry.name.trim())) return 'Give every series a name.';
   const parsed = ProfileSchema.safeParse(profile);
   return parsed.success ? null : 'One of the entries is too long to save.';
+}
+
+/** What adding a shared list would do, worked out before anything is changed. */
+export interface SharedPreview {
+  /** Series the file has that are not in the list yet. */
+  adds: Interest[];
+  /** Series left out because the list already has them. */
+  skips: Interest[];
+  /** Entries that would be new on Never these. */
+  never: string[];
+}
+
+export function previewShared(profile: Profile, incoming: Profile): SharedPreview {
+  const have = new Set(profile.interests.map((interest) => interest.id));
+  const names = new Set(profile.interests.map((interest) => normalize(interest.name)));
+  const known = (interest: Interest) => have.has(interest.id) || names.has(normalize(interest.name));
+  const never = new Set(profile.never.map(normalize));
+  return {
+    adds: incoming.interests.filter((interest) => !known(interest)),
+    skips: incoming.interests.filter(known),
+    never: incoming.never.filter((label) => !never.has(normalize(label))),
+  };
+}
+
+/**
+ * Adds a shared list. The person's own entries stay as they are, no price
+ * comes with a file, and replying by itself stays as they have it.
+ */
+export function addShared(profile: Profile, incoming: Profile): Profile {
+  const { adds, never } = previewShared(profile, incoming);
+  return {
+    ...profile,
+    interests: [...profile.interests, ...withoutBudgets({ ...incoming, interests: adds }).interests.map((entry) => structuredClone(entry))],
+    never: [...profile.never, ...never],
+  };
 }
 
 export interface StarterPack {
@@ -140,7 +265,7 @@ export interface StarterPack {
   name: string;
   description: string;
   interests: Interest[];
-  lookalikes: string[];
+  never: string[];
 }
 
 const interest = (
@@ -148,16 +273,12 @@ const interest = (
   name: string,
   aliases: string[],
   characters: [string, string][],
-  notes = '',
+  hint = '',
 ): Interest => ({
-  id,
-  name,
+  ...newInterest(id, name),
   aliases,
-  enabled: true,
-  scope: 'any',
   characters: characters.map(([characterName, cues]) => ({ name: characterName, cues })),
-  notes,
-  budget: null,
+  hint,
 });
 
 /** Ready-made sets a person can add and then edit. Nothing is added by default. */
@@ -223,7 +344,7 @@ export const STARTER_PACKS: StarterPack[] = [
         ['Ganondorf', 'red hair, dark green skin, dark armour'],
       ]),
     ],
-    lookalikes: [
+    never: [
       'Kingdom Hearts',
       'Jujutsu Kaisen',
       'Demon Slayer',
@@ -236,14 +357,24 @@ export const STARTER_PACKS: StarterPack[] = [
   },
 ];
 
+/** Every series the packs know, for suggesting one as its name is typed. */
+export const knownSeries = (): Interest[] => STARTER_PACKS.flatMap((pack) => pack.interests);
+
+/** A series the packs know by this name or another name for it, if any. */
+export function findKnownSeries(name: string): Interest | null {
+  const wanted = normalize(name);
+  if (!wanted) return null;
+  return knownSeries().find((entry) => [entry.name, ...entry.aliases].some((known) => normalize(known) === wanted)) ?? null;
+}
+
 /** Adds a starter pack without overwriting anything the person already has. */
 export function addStarterPack(profile: Profile, pack: StarterPack): Profile {
   const have = new Set(profile.interests.map((i) => i.id));
-  const lookalikes = new Map(profile.lookalikes.map((label) => [normalize(label), label]));
-  for (const label of pack.lookalikes) if (!lookalikes.has(normalize(label))) lookalikes.set(normalize(label), label);
+  const never = new Map(profile.never.map((label) => [normalize(label), label]));
+  for (const label of pack.never) if (!never.has(normalize(label))) never.set(normalize(label), label);
   return {
     ...profile,
     interests: [...profile.interests, ...pack.interests.filter((i) => !have.has(i.id)).map((i) => structuredClone(i))],
-    lookalikes: [...lookalikes.values()],
+    never: [...never.values()],
   };
 }

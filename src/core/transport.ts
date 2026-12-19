@@ -22,6 +22,12 @@ export interface TransportSender {
   sendQuotedText(ref: MessageRef, text: string): Promise<{ messageId: string }>;
   /** Forwards the original message, photo and caption, to one person. `phone` is digits only, country code first. */
   forwardMessage(ref: MessageRef, phone: string): Promise<{ messageId: string }>;
+  /**
+   * True when the group is closed to this account: only admins can post and it is not one.
+   * Asked just before a reply, so one that could not be posted is never tried. A connection
+   * that cannot tell leaves this out, and the group counts as open.
+   */
+  closedToMe?(groupId: string): Promise<boolean>;
 }
 
 export type Transport = TransportReader & TransportSender;
@@ -42,6 +48,7 @@ export function splitTransport(transport: Transport): {
   const sender: TransportSender = {
     sendQuotedText: (ref, text) => transport.sendQuotedText(ref, text),
     forwardMessage: (ref, phone) => transport.forwardMessage(ref, phone),
+    closedToMe: async (groupId) => (await transport.closedToMe?.(groupId)) ?? false,
   };
   return { reader, sender };
 }

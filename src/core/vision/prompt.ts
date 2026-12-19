@@ -16,6 +16,8 @@ export function buildSystemPrompt(profile: Profile): string {
     '',
     'A photo may hold one figure or several. When there are several, the seller usually writes a number beside each one (1, 2, 3) and buyers claim by number, so the numbers must be read exactly as written. A figure or number that has been crossed out or scribbled over is no longer for sale. The caption prices the photo in one of three ways: one price for a single figure; a price for each figure in number order, typed like "550/220/650"; or one price for everything together, typed like "2000 for all". Many sellers put their own item number in front of the price, as in "457 - 250": that is item 457 at a price of 250. An item number is not a price, and it is not one of the figure numbers written on the photo.',
     '',
+    'Not every picture in the group is an offer. After a sale the seller often posts a summary: one sheet of many small photos of what was sold, with buyers\' names, prices or totals written under them. Nothing in a summary is for sale, however well a thumbnail matches the list. The same goes for a screenshot of a chat or a list, a poster or notice, and payment or delivery details. A caption that calls the picture a summary, a recap or a list of what was sold settles it.',
+    '',
     'The collector is asked to confirm before anything is bought, so a wrong "yes" costs them a second of attention and a wrong "no" costs them the figure. When the evidence points to a listed character, say so even if you are not fully sure, and use the confidence level to show how sure you are. Do not match on vague resemblance alone: an unrelated anime character with similar hair is the most common mistake.',
     '',
     '## What the collector wants',
@@ -28,29 +30,38 @@ export function buildSystemPrompt(profile: Profile): string {
   for (const interest of interests) {
     lines.push('', `### ${interest.name}`, `id: ${interest.id}`);
     if (interest.aliases.length > 0) lines.push(`Also known as: ${interest.aliases.join(', ')}`);
-    lines.push(
-      interest.scope === 'listed'
-        ? 'Wanted: only the characters named here. Other characters from this series are not wanted.'
-        : 'Wanted: any character from this series. The named ones are examples to help you recognise it.',
-    );
+    if (interest.want === 'only') {
+      lines.push(
+        interest.only.length > 0
+          ? `Wanted: only ${interest.only.join(', ')}. For any other character from this series still give the match, with the character's name, so the collector's app can leave it out.`
+          : 'Wanted: only characters the collector has yet to name. Still give the match, with the character\'s name.',
+      );
+    } else {
+      lines.push('Wanted: every character from this series.');
+      if (interest.except.length > 0) {
+        lines.push(`Except: ${interest.except.join(', ')}. Still give the match, with the name exactly as written here, so the collector's app can leave it out.`);
+      }
+    }
+    if (interest.characters.length > 0) lines.push('Characters to recognise the series by. They are examples, not the whole list:');
     for (const character of interest.characters) {
       lines.push(character.cues ? `- ${character.name}: ${character.cues}` : `- ${character.name}`);
     }
-    if (interest.notes) lines.push(`Note from the collector: ${interest.notes}`);
+    if (interest.hint) lines.push(`Note from the collector: ${interest.hint}`);
   }
 
-  if (profile.lookalikes.length > 0) {
+  if (profile.never.length > 0) {
     lines.push(
       '',
-      '## Often confused with the above, and not wanted',
-      ...profile.lookalikes.map((label) => `- ${label}`),
-      'If the figure is from one of these, name it in "identified" and return no match.',
+      '## Never wanted, and often confused with the above',
+      ...profile.never.map((label) => `- ${label}`),
+      'If the figure is one of these or from one of these, name it in "identified", using the name as written here, and return no match.',
     );
   }
 
   lines.push(
     '',
     '## How to answer',
+    '- forSale: true for a photo of items the seller is offering now. False for a summary of what was sold, a screenshot, a poster or notice, or payment or delivery details. When false, leave figures empty.',
     '- figures: one entry for every item for sale in the photo, wanted or not, in number order. An item with its stand, base or accessories is one entry. If the photo is a large pile, give an entry for each item you can tell apart.',
     '- number: the number the seller wrote beside the figure. If no numbers are written, count the figures left to right, top row first, starting at 1.',
     '- numbered: true only if the seller wrote numbers on the photo.',

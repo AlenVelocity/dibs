@@ -1,10 +1,11 @@
-import { ApprovalGate, ClaimService } from './approval.ts';
-import type { BudgetClaim } from './budget.ts';
+import { ApprovalGate, ClaimService, type SentTimes } from './approval.ts';
+import { money, type BudgetClaim } from './budget.ts';
 import { Classifier } from './classifier.ts';
 import { Engine, type MediaStore } from './engine.ts';
 import { ForwardService } from './forward.ts';
 import type { Profile } from './interests.ts';
 import type { Settings } from './settings.ts';
+import { SpendLedger } from './spend.ts';
 import { splitTransport, type Transport } from './transport.ts';
 import type { AuditLog, ClaimOutcome, ForwardOutcome, ItemView, PromptView, Recipient } from './types.ts';
 import type { VisionProvider } from './vision/provider.ts';
@@ -25,8 +26,21 @@ export interface DibsOptions {
   sleep?: (ms: number) => Promise<void>;
   onChange?: () => void;
   onPrompt?: (prompt: PromptView, item: ItemView) => void;
-  /** Dibs replied to a photo without asking, because it was within a budget. Called once the reply has gone, or has not. */
-  onBudgetClaim?: (item: ItemView, outcome: ClaimOutcome) => void;
+  /**
+   * What Dibs has spent by itself today. Shared, so every account counts
+   * against the one limit. Made here, and held in memory, if absent.
+   */
+  spend?: SpendLedger;
+  /** Where the times of posted replies are kept, so the day's claim count survives a restart. */
+  sentTimes?: SentTimes;
+  /**
+   * Dibs replied to a photo without asking, because it was within a price the
+   * person set. Called once the reply has gone, or has not. `today` is what
+   * has gone by itself today, this reply included.
+   */
+  onBudgetClaim?: (item: ItemView, outcome: ClaimOutcome, spend: { amount: number; today: number; limit: number | null }) => void;
+  /** The day's limit kept Dibs from replying by itself, for the first time today. It asks instead. */
+  onDayLimit?: (item: ItemView, spend: { today: number; limit: number }) => void;
 }
 
 export interface Dibs {
@@ -39,6 +53,8 @@ export interface Dibs {
   userApproves(promptId: string, text?: string): Promise<ClaimOutcome>;
   /** The person answered no. Sends nothing. */
   userDeclines(promptId: string): void;
+  /** Replies this account has posted today, counted against the daily claim limit. */
+  claimsToday(): number;
   /** The person wants to reply to a photo in the feed. Opens the reply box and sends nothing. */
   userAsks(itemId: string): { ok: true } | { ok: false; error: string };
   /**
@@ -58,6 +74,8 @@ export interface Dibs {
 export function createDibs(options: DibsOptions): Dibs {
   const { reader, sender } = splitTransport(options.transport);
   const now = options.now ?? Date.now;
+  const spend = options.spend ?? new SpendLedger({ now });
+  const practising = () => options.settings().mode !== 'live';
 
   const gate = new ApprovalGate({
     audit: options.audit,
@@ -82,12 +100,35 @@ export function createDibs(options: DibsOptions): Dibs {
     onChange: options.onChange,
     onPrompt: options.onPrompt,
     onWithinBudget: (item, claim) => claimWithinBudget(item, claim),
+    budgetRoom: () => {
+      const limit = options.profile().dayLimit;
+      if (spend.stopped) return null;
+      return limit === null ? 0 : spend.left(limit, practising());
+    },
+    onOverLimit: (item) => {
+      const limit = options.profile().dayLimit;
+      // Said once a day, however many photos it holds back.
+      if (limit === null || practising() || !spend.noteLimit()) return;
+      const today = spend.today(false).total;
+      options.audit.append({
+        at: now(),
+        type: 'limit-reached',
+        itemId: item.id,
+        groupId: item.ref.groupId,
+        detail:
+          today >= limit
+            ? `Today’s ${money(limit)} is used up. Dibs asks before every reply until tomorrow.`
+            : `${money(today)} of today’s ${money(limit)} is used. Dibs asks about anything that would go over it.`,
+      });
+      options.onDayLimit?.(item, { today, limit });
+    },
   });
   const claims = new ClaimService({
     sender,
     audit: options.audit,
     now,
     sleep: options.sleep,
+    sentTimes: options.sentTimes,
     context: {
       mode: () => options.settings().mode,
       group: (groupId) => options.settings().groups[groupId],
@@ -110,13 +151,41 @@ export function createDibs(options: DibsOptions): Dibs {
     },
   });
 
-  /** The engine found a figure within budget. The reply goes through the same checks, limits and log as any other. */
+  /**
+   * The engine found a figure within the person's price. The reply goes
+   * through the same checks and limits as any other. Its cost is set aside
+   * before it is sent, so two photos at once cannot both use the same room in
+   * the day's limit, and written down once it has gone.
+   */
   async function claimWithinBudget(item: ItemView, claim: BudgetClaim): Promise<void> {
-    const approval = gate.approveWithinBudget(item, claim.text, claim.why);
+    const hold = spend.hold(claim.amount, practising());
+    const approval = gate.approveWithinBudget(item, claim.text, claim.partial);
     const outcome: ClaimOutcome = approval ? await claims.execute(approval) : { kind: 'refused', at: now(), reason: 'no-text' };
-    if (outcome.kind === 'refused') engine.noteBudgetRefused(item.id, outcome);
-    else engine.noteClaim(item.id, outcome);
-    options.onBudgetClaim?.(item, outcome);
+    const limit = options.profile().dayLimit;
+    const entry = (practice: boolean) => ({ at: outcome.at, amount: claim.amount, practice, itemId: item.id, groupId: item.ref.groupId, text: claim.text });
+    const log = (type: 'sent-by-itself' | 'practice-claim' | 'stopped', detail: string) =>
+      options.audit.append({ at: now(), type, itemId: item.id, groupId: item.ref.groupId, detail });
+
+    if (outcome.kind === 'sent') {
+      spend.settle(hold, entry(false));
+      const total = limit === null ? '' : ` ${money(spend.today(false).total)} of ${money(limit)} today.`;
+      log('sent-by-itself', `Replied "${outcome.text}" ${claim.log}.${total}`);
+      engine.noteClaim(item.id, outcome, claim);
+    } else if (outcome.kind === 'practice') {
+      spend.settle(hold, entry(true));
+      log('practice-claim', `Practice mode: would have replied "${outcome.text}" by itself, ${claim.log}. Nothing was sent.`);
+      engine.noteClaim(item.id, outcome, claim);
+    } else if (outcome.kind === 'failed') {
+      // It may have been posted, so it counts. Dibs stops until the person has looked.
+      spend.settle(hold, entry(false));
+      spend.stop('failed');
+      log('stopped', 'A reply may not have been posted, so Dibs stopped replying by itself. Start it again on What you collect.');
+      engine.noteClaim(item.id, outcome);
+    } else {
+      spend.settle(hold, null);
+      engine.noteBudgetRefused(item.id, outcome);
+    }
+    options.onBudgetClaim?.(item, outcome, { amount: claim.amount, today: spend.today(outcome.kind === 'practice').total, limit });
   }
 
   return {
@@ -158,6 +227,9 @@ export function createDibs(options: DibsOptions): Dibs {
     userDeclines(promptId) {
       const prompt = gate.decline(promptId);
       if (prompt) engine.noteDeclined(prompt);
+    },
+    claimsToday() {
+      return claims.claimsToday();
     },
     userAsks(itemId) {
       return engine.ask(itemId);

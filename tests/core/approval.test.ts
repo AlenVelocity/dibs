@@ -124,22 +124,37 @@ describe('the send path', () => {
 });
 
 describe('a reply within budget', () => {
-  it('is a genuine approval that says where it came from, used once, and logged with its reason', async () => {
+  it('is a genuine approval that says where it came from, and is used once', async () => {
     const { gate, claims, sent, audit } = setup();
-    const approval = gate.approveWithinBudget({ id: 'g|m1', ref }, ' Sold ', 'Cloud Strife at 250 (budget 500)')!;
-    expect(approval).toMatchObject({ by: 'budget', text: 'Sold', itemId: 'g|m1', ref });
+    const approval = gate.approveWithinBudget({ id: 'g|m1', ref }, ' Sold ')!;
+    expect(approval).toMatchObject({ by: 'budget', text: 'Sold', itemId: 'g|m1', ref, partial: false });
 
     expect(await claims.execute(approval)).toMatchObject({ kind: 'sent', text: 'Sold', by: 'budget' });
     expect(await claims.execute(approval)).toMatchObject({ kind: 'refused', reason: 'approval-reused' });
     expect(sent).toEqual([{ ref, text: 'Sold' }]);
-    expect(audit.all()[0]).toMatchObject({ type: 'within-budget', itemId: 'g|m1', detail: 'Cloud Strife at 250 (budget 500). Replying "Sold" without asking.' });
+    // Whoever asked for the reply writes the one line about it, with what it cost. The service only notes the refusal.
+    expect(audit.all().map((entry) => entry.type)).toEqual(['refused']);
+  });
+
+  it('for part of a photo leaves room for one answer from the person about the rest, and no more', async () => {
+    const { gate, claims, sent } = setup();
+    const item = { id: 'g|m1', ref };
+    expect(await claims.execute(gate.approveWithinBudget(item, 'Sold 1', true)!)).toMatchObject({ kind: 'sent', text: 'Sold 1' });
+    // Dibs never adds a second reply of its own.
+    expect(await claims.execute(gate.approveWithinBudget(item, 'Sold 3', true)!)).toMatchObject({ kind: 'refused', reason: 'already-sent' });
+
+    const rest = gate.approveFromUser(gate.openPrompt(item, 'Sold 3').id);
+    expect(rest.ok && (await claims.execute(rest.approval))).toMatchObject({ kind: 'sent', text: 'Sold 3', by: 'you' });
+    const third = gate.approveFromUser(gate.openPrompt(item, 'Sold 2').id);
+    expect(third.ok && (await claims.execute(third.approval))).toMatchObject({ kind: 'refused', reason: 'already-sent' });
+    expect(sent.map((reply) => reply.text)).toEqual(['Sold 1', 'Sold 3']);
   });
 
   it('is the one reply for that item: a prompt answered afterwards sends nothing', async () => {
     const { gate, claims, sent } = setup();
     const prompt = gate.openPrompt({ id: 'g|m1', ref }, 'Sold');
     // The question that was open is closed when the budget answers.
-    await claims.execute(gate.approveWithinBudget({ id: 'g|m1', ref }, 'Sold', 'why')!);
+    await claims.execute(gate.approveWithinBudget({ id: 'g|m1', ref }, 'Sold')!);
     expect(gate.openPrompts()).toEqual([]);
     expect(gate.approveFromUser(prompt.id)).toMatchObject({ ok: false, reason: 'prompt-not-open' });
 
@@ -150,8 +165,8 @@ describe('a reply within budget', () => {
 
   it('is not made for a reply that is empty or far too long', () => {
     const { gate, audit } = setup();
-    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, '   ', 'why')).toBeNull();
-    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, 'x'.repeat(500), 'why')).toBeNull();
+    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, '   ')).toBeNull();
+    expect(gate.approveWithinBudget({ id: 'g|m1', ref }, 'x'.repeat(500))).toBeNull();
     expect(audit.all()).toEqual([]);
   });
 

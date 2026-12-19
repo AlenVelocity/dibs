@@ -41,6 +41,7 @@ const jpegBase64 = Buffer.from(jpeg.bytes).toString('base64');
 const svg = { mime: 'image/svg+xml', bytes: new Uint8Array(4) };
 
 const verdict = {
+  forSale: true,
   numbered: false,
   sale: 'single',
   figures: [

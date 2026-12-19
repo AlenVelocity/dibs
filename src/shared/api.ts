@@ -1,5 +1,6 @@
 import type { EngineSnapshot } from '../core/engine.ts';
-import type { Profile } from '../core/interests.ts';
+import type { Character, Profile } from '../core/interests.ts';
+import type { Stopped } from '../core/spend.ts';
 import type { AccountSettings, SharedSettings } from '../core/settings.ts';
 import type { VisionService } from '../core/vision/models.ts';
 import type { Person } from '../core/people.ts';
@@ -28,6 +29,8 @@ export interface AccountState {
   practiceRunning: boolean;
   /** Set when the account cannot work until the person does something, such as linking it again. */
   problem: string | null;
+  /** Replies this account has posted today, the person's own and the ones Dibs sent by itself. Counted against the daily limit. */
+  claimsToday: number;
 }
 
 /** Where linking a WhatsApp account has got to. The code is a square of cells, row by row, '1' for dark. */
@@ -54,6 +57,11 @@ export interface AppState {
   linking: LinkingView | null;
   profile: Profile;
   settings: SharedSettings;
+  /**
+   * What Dibs has spent by itself today, against the day's limit set on What
+   * you collect. Like the list, it belongs to this computer, not to an account.
+   */
+  byItself: ByItself;
   /** Which services have a key saved, and what today's checks came to. */
   vision: {
     keys: Record<VisionService, boolean>;
@@ -63,6 +71,30 @@ export interface AppState {
     spentUsd: number;
   };
 }
+
+export interface ByItself {
+  /** What has gone today, and in how many replies. */
+  spent: number;
+  count: number;
+  /** True when no account is live, so these are practice replies and nothing was really spent. */
+  practice: boolean;
+  /** The day's limit kept Dibs from replying at least once today. */
+  limitReached: boolean;
+  /** Set while Dibs is not replying by itself although the switch is on. */
+  stopped: Stopped | null;
+}
+
+/** What adding a shared list would do, shown before anything is changed. Series are named, not sent whole. */
+export interface ImportPreview {
+  ok: true;
+  file: string;
+  series: number;
+  adds: string[];
+  skips: string[];
+  never: number;
+}
+
+export type SuggestResult = { ok: true; characters: Character[]; from: string } | { ok: false; error: string };
 
 /** The question on the card right now, and how many more are behind it. */
 export interface Asking {
@@ -137,7 +169,16 @@ export interface DibsApi {
   /** Checks the saved key against the model chosen for that service. Costs nothing. */
   testApiKey(service: VisionService): Promise<KeyTestResult>;
   exportProfile(): Promise<SaveResult | null>;
-  importProfile(): Promise<SaveResult | null>;
+  /** Lets the person pick a shared list and says what adding it would do. Changes nothing. Null when they backed out. */
+  chooseImport(): Promise<ImportPreview | { ok: false; error: string } | null>;
+  /** Adds the list chosen with `chooseImport`. */
+  confirmImport(): Promise<SaveResult>;
+  cancelImport(): Promise<void>;
+  /** Stops Dibs replying by itself until `resumeByItself`. The switch and the prices stay as they are. */
+  pauseByItself(): Promise<void>;
+  resumeByItself(): Promise<void>;
+  /** Asks, in words, for the main characters of a series and how to spot them. No photo is sent. */
+  suggestCharacters(series: string, aliases: string[]): Promise<SuggestResult>;
   showMain(): Promise<void>;
 }
 

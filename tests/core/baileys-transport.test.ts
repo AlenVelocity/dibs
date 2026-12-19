@@ -10,7 +10,7 @@ import { defaultGroupSettings, defaultSettings } from '../../src/core/settings.t
 import { MemoryAuditLog, type GroupInfo, type TransportEvent } from '../../src/core/types.ts';
 import { StubVisionProvider } from '../../src/core/vision/stub.ts';
 import { BaileysTransport, type WaEvents, type WaSocket } from '../../src/whatsapp/baileys-transport.ts';
-import { packMessage, unpackMessage } from '../../src/whatsapp/connect.ts';
+import { closedTo, packMessage, unpackMessage } from '../../src/whatsapp/connect.ts';
 import { KeptOriginals } from '../../src/whatsapp/originals.ts';
 import { jrpgProfile } from './helpers.ts';
 
@@ -44,6 +44,7 @@ function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async (
     pictures: [] as string[],
     destroyed: 0,
     loggedOut: 0,
+    askedClosed: [] as string[],
   };
   const groups: GroupInfo[] = [
     { id: SALE, name: 'Minifig Sale' },
@@ -63,6 +64,10 @@ function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async (
     destroy: async () => void (calls.destroyed += 1),
     logout: async () => void (calls.loggedOut += 1),
     listGroups: async () => groups.map((group) => ({ ...group })),
+    groupClosed: async (groupId) => {
+      calls.askedClosed.push(groupId);
+      return groups.find((group) => group.id === groupId)?.closed === true;
+    },
     download: (message) => {
       calls.downloads.push(message.key.id!);
       return bytes(message);
@@ -91,7 +96,7 @@ function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async (
     },
     syncContacts: async (all) => void calls.contactSyncs.push(all),
   };
-  return { socket, fire, calls };
+  return { socket, fire, calls, groups };
 }
 
 async function connected(
@@ -364,6 +369,62 @@ describe('posting through WhatsApp', () => {
     new KeptOriginals(dir, third.transport).restore([kept('A1')]);
     expect(third.transport.canQuote(kept('A1').ref)).toBe(false);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('a group where only admins can post', () => {
+  const ME = { id: '919000000001:7@s.whatsapp.net', lid: '55500011122:7@lid' };
+  const member = (id: string, admin: 'admin' | 'superadmin' | null = null) => ({ id, admin });
+
+  it('is closed to an account that is not an admin, and open to one that is, by number or by hidden id', () => {
+    const others = [member('919000000002@s.whatsapp.net', 'superadmin'), member('44400011122@lid')];
+    expect(closedTo({ announce: true, participants: [...others, member('919000000001@s.whatsapp.net')] }, ME)).toBe(true);
+    expect(closedTo({ announce: true, participants: [...others, member('55500011122@lid')] }, ME)).toBe(true);
+    expect(closedTo({ announce: true, participants: [...others, member('919000000001@s.whatsapp.net', 'admin')] }, ME)).toBe(false);
+    expect(closedTo({ announce: true, participants: [...others, member('55500011122@lid', 'superadmin')] }, ME)).toBe(false);
+    expect(closedTo({ announce: true, participants: [...others, { id: '77700011122@lid', phoneNumber: '919000000001@s.whatsapp.net', admin: 'admin' }] }, ME)).toBe(false);
+    // Open to everyone: nothing to check.
+    expect(closedTo({ announce: false, participants: others }, ME)).toBe(false);
+    expect(closedTo({ participants: others }, ME)).toBe(false);
+    // Closed, and this account cannot be found among the members: counted as closed.
+    expect(closedTo({ announce: true, participants: others }, ME)).toBe(true);
+    expect(closedTo({ announce: true, participants: others }, undefined)).toBe(true);
+  });
+
+  it('answers at once for a group last heard of as open, without asking WhatsApp', async () => {
+    const wa = await connected({ sending: true });
+    await expect(wa.transport.closedToMe(SALE)).resolves.toBe(false);
+    await expect(wa.transport.closedToMe('unknown@g.us')).resolves.toBe(false);
+    expect(wa.calls.askedClosed).toEqual([]);
+  });
+
+  it('asks again about a group last heard of as closed, so one that has just opened is not refused', async () => {
+    const wa = await connected({ sending: true });
+    wa.groups[0]!.closed = true;
+    wa.fire('groups.update', [{ id: SALE }]);
+    await wa.transport.settled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wa.seen.groups.find((group) => group.id === SALE)).toMatchObject({ closed: true });
+
+    await expect(wa.transport.closedToMe(SALE)).resolves.toBe(true);
+    expect(wa.calls.askedClosed).toEqual([SALE]);
+
+    // It opens, and the news has not arrived as an update yet.
+    wa.groups[0]!.closed = false;
+    await expect(wa.transport.closedToMe(SALE)).resolves.toBe(false);
+    // Now known to be open, it is not asked about again.
+    await expect(wa.transport.closedToMe(SALE)).resolves.toBe(false);
+    expect(wa.calls.askedClosed).toEqual([SALE, SALE]);
+  });
+
+  it('counts as closed while WhatsApp cannot be asked', async () => {
+    const wa = await connected({ sending: true });
+    wa.groups[0]!.closed = true;
+    wa.fire('groups.update', [{ id: SALE }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    wa.fire('connection.update', { connection: 'close' });
+    await expect(wa.transport.closedToMe(SALE)).resolves.toBe(true);
+    expect(wa.calls.askedClosed).toEqual([]);
   });
 });
 

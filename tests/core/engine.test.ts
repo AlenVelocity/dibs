@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEMO_FIGURES, demoScenario } from '../../src/core/demo.ts';
 import { STALE_MS } from '../../src/core/engine.ts';
-import { BAZAAR, MARKET, harness } from './helpers.ts';
+import { BAZAAR, MARKET, harness, replying } from './helpers.ts';
 
 const WANTED = ['cloud', 'pikachu', 'sephiroth', 'link', 'joker', 'jackfrost'];
 
@@ -29,10 +29,21 @@ describe('spotting', () => {
   it('honours "only these characters"', async () => {
     const h = harness();
     const ff7 = h.profile.interests.find((interest) => interest.id === 'ff7')!;
-    ff7.scope = 'listed';
-    ff7.characters = [{ name: 'Sephiroth', cues: '' }];
-    expect((await h.post('cloud')).status).toBe('skip');
+    ff7.want = 'only';
+    ff7.only = ['Sephiroth'];
+    const cloud = await h.post('cloud');
+    expect(cloud).toMatchObject({ status: 'skip', why: 'Cloud Strife is not one of the Final Fantasy VII characters you asked for.' });
     expect((await h.post('sephiroth')).status).toBe('match');
+  });
+
+  it('honours a series’ exceptions and Never these, and keeps the reason with the photo', async () => {
+    const h = harness();
+    h.profile.interests.find((interest) => interest.id === 'ff7')!.except = ['Cloud'];
+    h.profile.never.push('Pikachu');
+    expect(await h.post('cloud')).toMatchObject({ status: 'skip', promptState: null, why: 'Cloud is one you skip in Final Fantasy VII.' });
+    expect(await h.post('pikachu')).toMatchObject({ status: 'skip', promptState: null, why: '“Pikachu” is on Never these.' });
+    expect((await h.post('sephiroth')).status).toBe('match');
+    expect(h.dibs.engine.snapshot().prompts).toHaveLength(1);
   });
 
   it('checks nothing when no interests are set', async () => {
@@ -583,80 +594,172 @@ describe('several accounts', () => {
 describe('replying within a budget', () => {
   type H = ReturnType<typeof harness>;
   const series = (h: H, id: string) => h.profile.interests.find((interest) => interest.id === id)!;
-  const withBudget = (id: string, budget: number, options: Parameters<typeof harness>[0] = {}): H => {
+  /** Replying by itself is on, with a limit for the day, and one series has a price. */
+  const withBudget = (id: string, budget: number, options: Parameters<typeof harness>[0] = {}, dayLimit = 5000): H => {
     const h = harness(options);
+    replying(h.profile, dayLimit);
     series(h, id).budget = budget;
     return h;
   };
   const prompts = (h: H) => h.dibs.engine.snapshot().prompts;
+  const post = (h: H, key: string, caption: string) =>
+    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: `m-${key}`, senderId: 'seller-mina', image: key, caption }, h.images);
 
   it('replies by itself, once, to a certain match at a price within budget', async () => {
-    const h = withBudget('ff7', 700);
+    const h = withBudget('ff7', 700, {}, 3000);
     const cloud = await h.post('cloud', { caption: '650' });
 
     expect(h.transport.sent).toEqual([expect.objectContaining({ text: 'Sold', ref: { groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina' } })]);
     expect(cloud).toMatchObject({ availability: 'claimed-by-me', promptState: 'approved', claim: { kind: 'sent', text: 'Sold', by: 'budget' }, missed: false });
-    // There was nothing to ask, and the log says what it did and why.
+    // The photo keeps why, to be read afterwards.
+    expect(cloud.why).toBe('Certain, 650, within your 700 for Final Fantasy VII.');
+    // There was nothing to ask, and the log has one line for it, with what the day has come to.
     expect(prompts(h)).toEqual([]);
-    expect(h.audit.all().map((entry) => entry.type)).toEqual(['within-budget', 'sent']);
-    expect(h.audit.all()[0]!.detail).toBe('Cloud Strife at 650 (budget 700). Replying "Sold" without asking.');
+    expect(h.audit.all()).toMatchObject([{ type: 'sent-by-itself', itemId: cloud.id, detail: 'Replied "Sold" at 650, within your 700. 650 of 3,000 today.' }]);
+    expect(h.spend.today(false)).toEqual({ total: 650, count: 1 });
   });
 
-  it('asks as usual, and says why, when the price is over budget, missing or unclear', async () => {
+  it('asks as usual, and says why on the photo, when the price is over, missing or unclear', async () => {
     const h = withBudget('ff7', 600);
-    expect(await h.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', note: '650 is over your budget of 600.', claim: null });
-    expect(await h.post('sephiroth')).toMatchObject({ promptState: 'open', claim: null });
-    expect(h.item('sephiroth').note).toMatch(/price clear/);
+    expect(await h.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', why: '650 is over your 600 for Final Fantasy VII.', claim: null });
+    expect(await h.post('sephiroth')).toMatchObject({ promptState: 'open', claim: null, why: 'The caption has no plain price.' });
     expect(prompts(h)).toHaveLength(2);
     expect(h.transport.sent).toEqual([]);
+    expect(h.spend.today(false).total).toBe(0);
 
-    // The person can still say yes themselves.
+    // The person can still say yes themselves, and that is never counted as Dibs spending by itself.
     expect(await h.dibs.userApproves(h.promptFor('cloud'))).toMatchObject({ kind: 'sent', by: 'you' });
+    expect(h.spend.today(false)).toEqual({ total: 0, count: 0 });
+    // The reason is still there after the answer.
+    expect(h.item('cloud').why).toBe('650 is over your 600 for Final Fantasy VII.');
   });
 
   it('asks when it is not certain, however low the price', async () => {
     const h = withBudget('zelda', 5000);
     // The practice Link is a likely match, not a certain one.
-    expect(await h.post('link', { caption: '450' })).toMatchObject({ promptState: 'open', claim: null });
-    expect(h.item('link').note).toMatch(/not certain/);
+    expect(await h.post('link', { caption: '450' })).toMatchObject({ promptState: 'open', claim: null, why: 'Likely, not certain. Dibs replies by itself only when certain.' });
     expect(h.transport.sent).toEqual([]);
   });
 
-  it('does nothing without a budget, with budgets paused, or for a series without one', async () => {
+  it('does nothing without a price, with the switch off, without a limit for the day, or for a series without one', async () => {
     const none = harness();
-    expect(await none.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', note: null });
+    expect(await none.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', why: null });
 
-    const paused = withBudget('ff7', 700);
-    paused.profile.budgetsOn = false;
-    expect(await paused.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', note: null });
+    // Off, the card still says what Dibs would have done.
+    const off = withBudget('ff7', 700);
+    off.profile.budgetsOn = false;
+    expect(await off.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', why: 'Within your 700. Dibs would have replied by itself.' });
+    expect(await off.post('sephiroth', { caption: '900' })).toMatchObject({ promptState: 'open', why: '900 is over your 700 for Final Fantasy VII.' });
+
+    const noLimit = withBudget('ff7', 700);
+    noLimit.profile.dayLimit = null;
+    expect(await noLimit.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', claim: null });
 
     const other = withBudget('ff7', 700);
-    expect(await other.post('pikachu', { caption: '250' })).toMatchObject({ promptState: 'open', note: null });
-    for (const h of [none, paused, other]) expect(h.transport.sent).toEqual([]);
+    expect(await other.post('pikachu', { caption: '250' })).toMatchObject({ promptState: 'open', why: null });
+    for (const h of [none, off, noLimit, other]) {
+      expect(h.transport.sent).toEqual([]);
+      expect(h.spend.today(false).total).toBe(0);
+    }
   });
 
-  it('goes by the budgets as they are when the photo has been checked, not when it arrived', async () => {
+  it('goes by the list as it is when the photo has been checked, not when it arrived', async () => {
     const h = withBudget('ff7', 700);
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud', caption: '650' }, h.images);
-    // Paused while the photo was still being looked at.
+    post(h, 'cloud', '650');
+    // Switched off while the photo was still being looked at.
     h.profile.budgetsOn = false;
     await h.dibs.engine.settled();
     expect(h.item('cloud')).toMatchObject({ promptState: 'open', claim: null });
     expect(h.transport.sent).toEqual([]);
   });
 
-  it('holds every character in the series to the one budget', async () => {
+  it('holds every character in the series to the one price', async () => {
     const h = withBudget('ff7', 650);
     expect((await h.post('cloud', { caption: '650' })).claim).toMatchObject({ kind: 'sent', by: 'budget' });
-    expect(await h.post('sephiroth', { caption: '700' })).toMatchObject({ promptState: 'open', note: '700 is over your budget of 650.' });
+    expect(await h.post('sephiroth', { caption: '700' })).toMatchObject({ promptState: 'open', why: '700 is over your 650 for Final Fantasy VII.' });
     expect(h.transport.sent).toHaveLength(1);
   });
 
-  it('in practice mode records what it would have replied and sends nothing', async () => {
-    const h = withBudget('ff7', 700, { mode: 'practice' });
+  it('stops at the day’s limit, asks instead, says so once, and starts again the next day', async () => {
+    const told: string[] = [];
+    const h = withBudget('ff7', 800, {}, 1000);
+    series(h, 'pokemon').budget = 800;
+    expect((await h.post('cloud', { caption: '650' })).claim).toMatchObject({ kind: 'sent', by: 'budget' });
+    // 650 has gone. 700 more would pass 1,000, so this one is asked about, and its Send still works.
+    const sephiroth = await h.post('sephiroth', { caption: '700' });
+    expect(sephiroth).toMatchObject({ promptState: 'open', claim: null, why: '700 would go over today’s 1,000.' });
+    // Something that still fits is still replied to.
+    expect((await h.post('pikachu', { caption: '250' })).claim).toMatchObject({ kind: 'sent', by: 'budget' });
+    expect(h.spend.today(false)).toEqual({ total: 900, count: 2 });
+    for (const entry of h.audit.all()) if (entry.type === 'limit-reached') told.push(entry.detail);
+    expect(told).toEqual(['650 of today’s 1,000 is used. Dibs asks about anything that would go over it.']);
+
+    // A reply the person sends is not held to this limit, and does not count toward it.
+    expect(await h.dibs.userApproves(h.promptFor('sephiroth'))).toMatchObject({ kind: 'sent', by: 'you' });
+    expect(h.spend.today(false).total).toBe(900);
+
+    // Tomorrow is a new day.
+    h.clock.now += 24 * 3600_000;
+    expect(h.spend.today(false).total).toBe(0);
+    expect(h.spend.left(1000, false)).toBe(1000);
+  });
+
+  it('keeps the day’s total between launches', async () => {
+    const first = withBudget('ff7', 800, {}, 1000);
+    await first.post('cloud', { caption: '650' });
+    const second = withBudget('ff7', 800, { spendFile: first.spendFile }, 1000);
+    expect(second.spend.today(false).total).toBe(650);
+    expect(await second.post('sephiroth', { caption: '700' })).toMatchObject({ promptState: 'open', why: '700 would go over today’s 1,000.' });
+    expect(second.transport.sent).toEqual([]);
+  });
+
+  it('two photos at once cannot both spend the same room', async () => {
+    const h = withBudget('ff7', 800, {}, 1000);
+    post(h, 'cloud', '650');
+    post(h, 'sephiroth', '700');
+    await h.dibs.engine.settled();
+    expect(h.transport.sent).toHaveLength(1);
+    expect(h.spend.today(false).total).toBeLessThanOrEqual(1000);
+    expect(prompts(h)).toHaveLength(1);
+  });
+
+  it('in practice mode records what it would have replied, sends nothing, and spends none of the real day', async () => {
+    const h = withBudget('ff7', 700, { mode: 'practice' }, 1000);
     expect((await h.post('cloud', { caption: '650' })).claim).toMatchObject({ kind: 'practice', text: 'Sold', by: 'budget' });
     expect(h.transport.sent).toEqual([]);
-    expect(h.audit.all().map((entry) => entry.type)).toEqual(['within-budget', 'practice-claim']);
+    expect(h.audit.all()).toMatchObject([{ type: 'practice-claim', detail: 'Practice mode: would have replied "Sold" by itself, at 650, within your 700. Nothing was sent.' }]);
+    expect(h.spend.today(false).total).toBe(0);
+    // A practice run still shows the limit working.
+    expect(h.spend.today(true)).toEqual({ total: 650, count: 1 });
+    expect(await h.post('sephiroth', { caption: '700' })).toMatchObject({ promptState: 'open', why: '700 would go over today’s 1,000.' });
+  });
+
+  it('stops replying by itself after a reply that may not have gone, until it is started again', async () => {
+    const h = withBudget('ff7', 800);
+    h.transport.failNextSend('socket closed');
+    const cloud = await h.post('cloud', { caption: '650' });
+    expect(cloud.claim).toMatchObject({ kind: 'failed' });
+    // It may have been posted, so it counts.
+    expect(h.spend.today(false).total).toBe(650);
+    expect(h.spend.stopped).toMatchObject({ why: 'failed' });
+    expect(h.audit.all().map((entry) => entry.type)).toEqual(['send-failed', 'stopped']);
+
+    // The switch is still on, but Dibs asks, and says why.
+    expect(h.profile.budgetsOn).toBe(true);
+    expect(await h.post('sephiroth', { caption: '700' })).toMatchObject({ promptState: 'open', claim: null, why: 'Within your 800. Replying by itself is stopped, so Dibs is asking.' });
+    expect(h.transport.sent).toHaveLength(0);
+
+    h.spend.resume();
+    series(h, 'pokemon').budget = 300;
+    expect((await h.post('pikachu', { caption: '100' })).claim).toMatchObject({ kind: 'sent', by: 'budget' });
+  });
+
+  it('can be paused by the person without switching it off', async () => {
+    const h = withBudget('ff7', 800);
+    h.spend.stop('paused');
+    expect(await h.post('cloud', { caption: '650' })).toMatchObject({ promptState: 'open', claim: null });
+    h.spend.resume();
+    expect((await h.post('sephiroth', { caption: '700' })).claim).toMatchObject({ kind: 'sent', by: 'budget' });
   });
 
   it('reads the price after the seller’s item number, not the number itself', async () => {
@@ -708,37 +811,59 @@ describe('replying within a budget', () => {
     expect(old.sale.total).toBe(457);
   });
 
-  it('claims by number in a numbered photo, and asks about all of it if any wanted figure falls outside', async () => {
-    // Cloud (1) is certain at 550. Tifa (2) is only likely, so one reply could not cover both.
-    const mixed = withBudget('ff7', 600);
-    const both = await mixed.post('trio', { caption: '550/220/650' });
-    expect(both).toMatchObject({ promptState: 'open', claim: null });
-    expect(both.note).toMatch(/Not everything/);
-    expect(prompts(mixed)).toMatchObject([{ suggestedText: 'Sold 1 2' }]);
-    expect(mixed.transport.sent).toEqual([]);
-
-    // With only Cloud on the list, everything wanted is within budget.
-    const h = withBudget('ff7', 600);
-    series(h, 'ff7').scope = 'listed';
-    series(h, 'ff7').characters = [{ name: 'Cloud Strife', cues: '' }];
+  it('in a numbered photo, claims what fits and asks about the rest', async () => {
+    // Cloud (1) is certain at 550. Tifa (2) is only likely, so Dibs replies for Cloud and asks about Tifa.
+    const h = withBudget('ff7', 600, {}, 3000);
     const trio = await h.post('trio', { caption: '550/220/650' });
     expect(h.transport.sent).toMatchObject([{ text: 'Sold 1' }]);
-    expect(trio.claim).toMatchObject({ kind: 'sent', text: 'Sold 1', by: 'budget' });
+    expect(trio.part).toMatchObject({ text: 'Sold 1', amount: 550, numbers: [1], practice: false });
     expect(trio.figures.map((figure) => figure.takenBy)).toEqual(['me', null, null]);
-    expect(prompts(h)).toEqual([]);
+    // That was not the photo's one answer: it is still open, and the card is about what is left.
+    expect(trio).toMatchObject({ availability: 'open', claim: null, promptState: 'open', why: 'Dibs already replied “Sold 1” (550). This is for number 2.' });
+    expect(prompts(h)).toMatchObject([{ itemId: trio.id, suggestedText: 'Sold 2' }]);
+    expect(h.spend.today(false)).toEqual({ total: 550, count: 1 });
+    expect(h.audit.all().filter((entry) => entry.type === 'sent-by-itself')).toMatchObject([{ detail: 'Replied "Sold 1" at 550, within your 600. 550 of 3,000 today.' }]);
+
+    // The person answers for the rest, once.
+    expect(await h.dibs.userApproves(h.promptFor('trio'))).toMatchObject({ kind: 'sent', text: 'Sold 2', by: 'you' });
+    expect(h.item('trio').figures.map((figure) => figure.takenBy)).toEqual(['me', 'me', null]);
+    expect(h.transport.sent.map((reply) => reply.text)).toEqual(['Sold 1', 'Sold 2']);
+    expect(h.dibs.userAsks(h.item('trio').id)).toMatchObject({ ok: false });
+
+    // With only Cloud asked for, everything wanted fits, and there is nothing left to ask.
+    const only = withBudget('ff7', 600);
+    series(only, 'ff7').want = 'only';
+    series(only, 'ff7').only = ['Cloud Strife'];
+    const all = await only.post('trio', { caption: '550/220/650' });
+    expect(only.transport.sent).toMatchObject([{ text: 'Sold 1' }]);
+    expect(all).toMatchObject({ claim: { kind: 'sent', text: 'Sold 1', by: 'budget' }, part: null, availability: 'claimed-by-me' });
+    expect(prompts(only)).toEqual([]);
   });
 
-  it('never takes a set, and asks instead', async () => {
+  it('in practice, the card for the rest leaves out the numbers Dibs would have answered for', async () => {
+    const h = withBudget('ff7', 600, { mode: 'practice' });
+    const trio = await h.post('trio', { caption: '550/220/650' });
+    expect(trio.part).toMatchObject({ text: 'Sold 1', practice: true });
+    expect(trio.figures.map((figure) => figure.takenBy)).toEqual([null, null, null]);
+    expect(trio.why).toBe('In practice Dibs would have replied “Sold 1” (550) by itself. This is for number 2.');
+    expect(prompts(h)).toMatchObject([{ suggestedText: 'Sold 2' }]);
+    // Another buyer takes number 3, which nobody wanted. The suggestion still leaves out number 1.
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-trio', text: 'Sold 3' }, h.images);
+    expect(prompts(h)).toMatchObject([{ suggestedText: 'Sold 2' }]);
+    expect(h.transport.sent).toEqual([]);
+  });
+
+  it('never takes a set, and asks instead with the sum', async () => {
     const h = withBudget('zelda', 5000);
     const set = await h.post('set5', { caption: '2000 for all' });
     expect(set).toMatchObject({ promptState: 'open', claim: null });
-    expect(set.note).toMatch(/set/);
+    expect(set.why).toMatch(/^Sold as a set: 2,000 for 5\. Your prices for the 2 you want add up to 10,000\. A set is always asked\.$/);
     expect(h.transport.sent).toEqual([]);
   });
 
   it('sends nothing for a figure another buyer took while the photo was being checked', async () => {
     const h = withBudget('ff7', 700);
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud', caption: '650' }, h.images);
+    post(h, 'cloud', '650');
     h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-cloud', text: 'sold' }, h.images);
     await h.dibs.engine.settled();
     expect(h.item('cloud')).toMatchObject({ availability: 'claimed-by-other', claim: null, missed: true });
@@ -748,14 +873,14 @@ describe('replying within a budget', () => {
 
   it('sends nothing for a photo that finishes checking after listening was switched off', async () => {
     const h = withBudget('ff7', 700);
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud', caption: '650' }, h.images);
+    post(h, 'cloud', '650');
     await h.dibs.engine.stop();
     await h.dibs.engine.settled();
     expect(h.item('cloud')).toMatchObject({ status: 'match', claim: null });
     expect(h.transport.sent).toEqual([]);
   });
 
-  it('counts against the daily limit, and asks instead of staying silent once it is reached', async () => {
+  it('counts against the daily claim limit, and says so instead of opening a card that could not send', async () => {
     const h = withBudget('ff7', 700);
     series(h, 'pokemon').budget = 300;
     h.settings.limits.maxClaimsPerDay = 1;
@@ -763,9 +888,36 @@ describe('replying within a budget', () => {
     const pikachu = await h.post('pikachu', { caption: '250' });
 
     expect(h.transport.sent.map((reply) => reply.ref.messageId)).toEqual(['m-cloud']);
-    expect(pikachu).toMatchObject({ promptState: 'open', claim: { kind: 'refused', reason: 'daily-limit' } });
-    expect(pikachu.note).toBe('It was within your budget, but Dibs did not reply. You have reached your claim limit for today.');
-    expect(prompts(h)).toMatchObject([{ itemId: pikachu.id, asked: false }]);
+    expect(pikachu).toMatchObject({ promptState: null, claim: { kind: 'refused', reason: 'daily-limit' } });
+    expect(pikachu.note).toBe('It was within your price, but today’s claim limit is reached, so nothing was sent. The limit is in Settings.');
+    // No card: its Send would be refused by the same limit.
+    expect(prompts(h)).toEqual([]);
+    // Nothing was spent on it.
+    expect(h.spend.today(false)).toEqual({ total: 650, count: 1 });
+    // Once the limit is raised, the person can still reply from the feed.
+    h.settings.limits.maxClaimsPerDay = 5;
+    expect(h.dibs.userAsks(pikachu.id)).toEqual({ ok: true });
+    expect(await h.dibs.userApproves(h.promptFor('pikachu'))).toMatchObject({ kind: 'sent', by: 'you' });
+  });
+
+  it('keeps the day’s claim count between launches, by the person’s own day', async () => {
+    const first = withBudget('ff7', 700);
+    first.settings.limits.maxClaimsPerDay = 1;
+    await first.post('cloud', { caption: '650' });
+    expect(first.dibs.claimsToday()).toBe(1);
+
+    const second = harness({ sentTimes: first.sentTimes });
+    second.settings.limits.maxClaimsPerDay = 1;
+    expect(second.dibs.claimsToday()).toBe(1);
+    await second.post('pikachu');
+    expect(await second.dibs.userApproves(second.promptFor('pikachu'))).toMatchObject({ kind: 'refused', reason: 'daily-limit' });
+
+    // The next day it starts again.
+    const tomorrow = harness({ sentTimes: first.sentTimes, clock: { now: first.clock.now + 24 * 3600_000 } });
+    tomorrow.settings.limits.maxClaimsPerDay = 1;
+    expect(tomorrow.dibs.claimsToday()).toBe(0);
+    await tomorrow.post('pikachu');
+    expect(await tomorrow.dibs.userApproves(tomorrow.promptFor('pikachu'))).toMatchObject({ kind: 'sent' });
   });
 
   it('keeps the gap between two replies, and drops one that is taken during the wait', async () => {
@@ -776,15 +928,16 @@ describe('replying within a budget', () => {
       // Another buyer takes Sephiroth while Dibs is waiting its turn.
       h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-sephiroth', text: 'Sold' }, h.images);
     };
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud', caption: '650' }, h.images);
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-sephiroth', senderId: 'seller-mina', image: 'sephiroth', caption: '700' }, h.images);
+    post(h, 'cloud', '650');
+    post(h, 'sephiroth', '700');
     await h.dibs.engine.settled();
 
     expect(waits).toEqual([2000]);
     expect(h.transport.sent.map((reply) => reply.ref.messageId)).toEqual(['m-cloud']);
     expect(h.item('sephiroth')).toMatchObject({ availability: 'claimed-by-other', missed: true, claim: { kind: 'refused', reason: 'already-claimed' } });
-    // It is gone, so there is nothing left to ask.
+    // It is gone, so there is nothing left to ask, and nothing was spent on it.
     expect(prompts(h)).toEqual([]);
+    expect(h.spend.today(false).total).toBe(650);
   });
 
   it('is decided once: a caption the seller edits afterwards does not set it off', async () => {
@@ -796,9 +949,9 @@ describe('replying within a budget', () => {
     expect(h.transport.sent).toEqual([]);
   });
 
-  it('tells the app each time it replied or tried to', async () => {
+  it('tells the app each time it replied or tried to, with what the day has come to', async () => {
     const told: string[] = [];
-    const h = withBudget('ff7', 700);
+    const h = withBudget('ff7', 700, {}, 1000);
     // The harness has no listener of its own, so one is wired the way the app does it.
     const { createDibs } = await import('../../src/core/compose.ts');
     const dibs = createDibs({
@@ -809,12 +962,134 @@ describe('replying within a budget', () => {
       settings: () => h.settings,
       profile: () => h.profile,
       now: () => h.clock.now,
-      onBudgetClaim: (item, outcome) => told.push(`${item.ref.messageId} ${outcome.kind}`),
+      onBudgetClaim: (item, outcome, cost) => told.push(`${item.ref.messageId} ${outcome.kind} ${cost.amount} ${cost.today}/${cost.limit}`),
+      onDayLimit: (item, cost) => told.push(`${item.ref.messageId} limit ${cost.today}/${cost.limit}`),
     });
     await h.dibs.engine.stop();
     void dibs.engine.start();
-    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud', caption: '650' }, h.images);
+    post(h, 'cloud', '650');
     await dibs.engine.settled();
-    expect(told).toEqual(['m-cloud sent']);
+    post(h, 'sephiroth', '700');
+    await dibs.engine.settled();
+    expect(told).toEqual(['m-cloud sent 650 650/1000', 'm-sephiroth limit 650/1000']);
+  });
+});
+
+describe('a summary of what was sold', () => {
+  const SUMMARY = 'Summary of 18th December (Lot 2612/073)';
+  const priced = () => {
+    const h = harness();
+    replying(h.profile, 5000);
+    h.profile.interests.find((interest) => interest.id === 'ff7')!.budget = 5000;
+    return h;
+  };
+
+  it('is never looked at, asked about or replied to, even with a figure Dibs would be certain of and a price that fits', async () => {
+    const h = priced();
+    const summary = await h.post('cloud', { caption: SUMMARY });
+
+    expect(summary).toMatchObject({ availability: 'not-for-sale', status: 'skip', promptState: null, claim: null, best: null, figures: [], identified: 'A summary of what was sold' });
+    expect(summary.why).toContain('summary');
+    expect(h.vision.calls).toBe(0);
+    expect(h.dibs.engine.snapshot().prompts).toEqual([]);
+    expect(h.transport.sent).toEqual([]);
+    expect(h.audit.all()).toEqual([]);
+    expect(h.spend.today(false)).toEqual({ total: 0, count: 0 });
+
+    // It cannot be replied to by hand either, and what buyers say under it changes nothing.
+    expect(h.dibs.userAsks(summary.id)).toEqual({ ok: false, error: 'This is a summary of what was sold, not something for sale.' });
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-1', quotes: 'm-cloud', text: 'Sold' }, h.images);
+    expect(h.item('cloud')).toMatchObject({ availability: 'not-for-sale', missed: false });
+    expect(h.transport.sent).toEqual([]);
+  });
+
+  it('is told from a sale by how the caption opens, so a price with a word beside it is still a sale', async () => {
+    const { saysSummary } = await import('../../src/core/listing.ts');
+    for (const caption of [SUMMARY, 'summary of 19th December (Lot 2612/077)', 'SUMMARY - lot 12', '*Summary* of today', 'Recap 18 Dec', 'Here is the summary of last night']) {
+      expect(saysSummary(caption), caption).toBe(true);
+    }
+    for (const caption of ['650', '457 - 250', '550/220/650', '2000 for all', 'Cloud 650', 'Rs 250 fixed', '', null, undefined, 'summer set 900']) {
+      expect(saysSummary(caption), String(caption)).toBe(false);
+    }
+  });
+
+  it('is left alone when whoever looked at the photo says it is no offer, but can still be replied to by hand', async () => {
+    const h = priced();
+    h.vision.learn(h.images.get('cloud')!.bytes, { numbered: false, notForSale: true, figures: [{ series: 'Final Fantasy VII', character: 'Cloud Strife', confidence: 'certain' }] });
+    const sheet = await h.post('cloud', { caption: '650' });
+
+    expect(sheet).toMatchObject({ availability: 'open', status: 'skip', promptState: null, claim: null, best: null, figures: [] });
+    expect(sheet.why).toBe('Not something for sale. Dibs read this as a summary or a notice, so it did not ask.');
+    expect(h.dibs.engine.snapshot().prompts).toEqual([]);
+    expect(h.transport.sent).toEqual([]);
+    // If that was wrong, the person can still answer it themselves.
+    expect(h.dibs.userAsks(sheet.id)).toEqual({ ok: true });
+  });
+
+  it('kept in the feed by an older Dibs, which asked about it, is set aside when the app opens', async () => {
+    const first = harness();
+    const asked = await first.post('cloud', { caption: SUMMARY.replace('Summary', 'Totals') });
+    expect(asked).toMatchObject({ status: 'match', promptState: 'open', availability: 'open' });
+    const kept = { ...asked, sale: { ...asked.sale, caption: SUMMARY } };
+
+    const h = priced();
+    h.dibs.engine.restore([kept]);
+    const item = h.dibs.engine.snapshot().items[0]!;
+    expect(item).toMatchObject({ availability: 'not-for-sale', status: 'skip', best: null, figures: [], missed: false });
+    expect(h.dibs.userAsks(item.id)).toMatchObject({ ok: false });
+    expect(h.transport.sent).toEqual([]);
+  });
+});
+
+describe('a group that is closed, where only admins can post', () => {
+  it('refuses the person’s reply before trying it, keeps nothing to send later, and lets them answer once it opens', async () => {
+    const h = harness();
+    h.transport.closed.add(BAZAAR);
+    await h.post('cloud', { caption: '650' });
+
+    expect(await h.dibs.userApproves(h.promptFor('cloud'))).toEqual({ kind: 'refused', at: h.clock.now, reason: 'group-closed' });
+    expect(h.transport.sent).toEqual([]);
+    expect(h.item('cloud')).toMatchObject({ availability: 'open', note: 'The group is closed, so only admins can post there. Nothing was sent.' });
+    expect(h.dibs.claimsToday()).toBe(0);
+
+    // The group opening sends nothing by itself.
+    h.transport.closed.delete(BAZAAR);
+    h.clock.now += 60_000;
+    h.dibs.engine.tick();
+    await h.dibs.engine.settled();
+    expect(h.transport.sent).toEqual([]);
+
+    // The person can answer it now, once.
+    expect(h.dibs.userAsks(h.item('cloud').id)).toEqual({ ok: true });
+    expect(await h.dibs.userApproves(h.promptFor('cloud'))).toMatchObject({ kind: 'sent', text: 'Sold' });
+    expect(h.transport.sent).toHaveLength(1);
+  });
+
+  it('keeps Dibs from replying by itself, spends nothing, and does not stop it for the next group', async () => {
+    const h = harness();
+    replying(h.profile, 5000);
+    h.profile.interests.find((interest) => interest.id === 'ff7')!.budget = 5000;
+    h.transport.closed.add(BAZAAR);
+    const cloud = await h.post('cloud', { caption: '650' });
+
+    expect(h.transport.sent).toEqual([]);
+    expect(cloud).toMatchObject({ availability: 'open', claim: { kind: 'refused', reason: 'group-closed' } });
+    expect(cloud.note).toContain('The group is closed');
+    expect(h.spend.today(false)).toEqual({ total: 0, count: 0 });
+    expect(h.spend.stopped).toBeNull();
+
+    // Opening the group does not send what was held back.
+    h.transport.closed.delete(BAZAAR);
+    h.clock.now += 60_000;
+    h.dibs.engine.tick();
+    await h.dibs.engine.settled();
+    expect(h.transport.sent).toEqual([]);
+  });
+
+  it('is not asked about at all in practice, where nothing is sent anyway', async () => {
+    const h = harness({ mode: 'practice' });
+    h.transport.closed.add(BAZAAR);
+    await h.post('cloud', { caption: '650' });
+    expect(await h.dibs.userApproves(h.promptFor('cloud'))).toMatchObject({ kind: 'practice' });
   });
 });

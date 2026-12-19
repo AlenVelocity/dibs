@@ -1,4 +1,5 @@
-const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** The time alone: 21:02. */
+export const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const startOfDay = (ms: number): number => new Date(ms).setHours(0, 0, 0, 0);
 
 /**

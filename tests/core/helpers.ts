@@ -5,6 +5,7 @@ import { DEMO_GROUPS, demoImages, teachDemo } from '../../src/core/demo.ts';
 import { addStarterPack, emptyProfile, STARTER_PACKS, type Profile } from '../../src/core/interests.ts';
 import { MockTransport, type ScenarioStep } from '../../src/core/mock-transport.ts';
 import { defaultGroupSettings, defaultSettings, type Settings } from '../../src/core/settings.ts';
+import { SpendLedger, type SpendFile } from '../../src/core/spend.ts';
 import { MemoryAuditLog, type ItemImage, type ItemView } from '../../src/core/types.ts';
 import { StubVisionProvider } from '../../src/core/vision/stub.ts';
 
@@ -13,6 +14,9 @@ export const MARKET = DEMO_GROUPS[1]!.id;
 export const START = Date.UTC(2026, 11, 17, 12, 0, 0);
 
 export const jrpgProfile = (): Profile => addStarterPack(emptyProfile(), STARTER_PACKS[0]!);
+
+/** Switches replying by itself on, with a limit for the day. A price beside a series is still needed. */
+export const replying = (profile: Profile, dayLimit = 5000): Profile => Object.assign(profile, { budgetsOn: true, dayLimit });
 
 export interface Harness {
   dibs: Dibs;
@@ -23,6 +27,11 @@ export interface Harness {
   settings: Settings;
   profile: Profile;
   clock: { now: number };
+  /** What Dibs has spent by itself, and the file it would be kept in. */
+  spend: SpendLedger;
+  spendFile: { saved: SpendFile | null };
+  /** The times of posted replies, as they would be kept on disk. */
+  sentTimes: { saved: number[] };
   /** Called instead of really waiting between claims. */
   onSleep: { fn: (ms: number) => void };
   post(key: string, extra?: Partial<Extract<ScenarioStep, { type: 'item' }>>): Promise<ItemView>;
@@ -30,8 +39,10 @@ export interface Harness {
   promptFor(key: string): string;
 }
 
-export function harness(options: { mode?: Settings['mode']; profile?: Profile; classifier?: Classifier } = {}): Harness {
-  const clock = { now: START };
+export function harness(
+  options: { mode?: Settings['mode']; profile?: Profile; classifier?: Classifier; clock?: { now: number }; spendFile?: { saved: SpendFile | null }; sentTimes?: { saved: number[] } } = {},
+): Harness {
+  const clock = options.clock ?? { now: START };
   const now = () => clock.now;
   const settings = defaultSettings();
   settings.mode = options.mode ?? 'live';
@@ -44,6 +55,9 @@ export function harness(options: { mode?: Settings['mode']; profile?: Profile; c
 
   const transport = new MockTransport({ groups: DEMO_GROUPS, now });
   const audit = new MemoryAuditLog();
+  const spendFile = options.spendFile ?? { saved: null };
+  const sentTimes = options.sentTimes ?? { saved: [] };
+  const spend = new SpendLedger({ now, load: () => spendFile.saved, save: (file) => void (spendFile.saved = file) });
   const onSleep = { fn: (_ms: number) => {} };
   const dibs = createDibs({
     transport,
@@ -54,6 +68,8 @@ export function harness(options: { mode?: Settings['mode']; profile?: Profile; c
     media: { put: (image) => createHash('sha256').update(image.bytes).digest('hex').slice(0, 32) },
     settings: () => settings,
     profile: () => profile,
+    spend,
+    sentTimes: { load: () => sentTimes.saved, save: (times) => void (sentTimes.saved = times) },
     now,
     sleep: async (ms) => {
       onSleep.fn(ms);
@@ -80,6 +96,9 @@ export function harness(options: { mode?: Settings['mode']; profile?: Profile; c
     settings,
     profile,
     clock,
+    spend,
+    spendFile,
+    sentTimes,
     onSleep,
     item,
     async post(key, extra = {}) {

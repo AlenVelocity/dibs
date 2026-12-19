@@ -3,8 +3,8 @@ import { cleanPhone } from '../../core/forward.ts';
 import { APPEARANCES, type AccountSettings, type SharedSettings } from '../../core/settings.ts';
 import { roughCostPerThousand, TIER_NAME, VISION_CATALOGUE, type VisionService } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
-import { Avatar } from '../components.tsx';
-import { NumberCommit } from '../fields.tsx';
+import { Avatar, Studs } from '../components.tsx';
+import { NumberCommit, useEscape } from '../fields.tsx';
 import { dibs } from '../state.ts';
 
 const APPEARANCE_NAME: Record<SharedSettings['appearance'], string> = {
@@ -12,6 +12,18 @@ const APPEARANCE_NAME: Record<SharedSettings['appearance'], string> = {
   light: 'Light',
   dark: 'Dark',
 };
+
+type PromptAt = AppState['profile']['promptAt'];
+
+/** How sure a match has to be before a card comes up. */
+const LEVELS: { value: PromptAt; label: string }[] = [
+  { value: 'certain', label: 'Certain only' },
+  { value: 'likely', label: 'Likely or better' },
+  { value: 'possible', label: 'Possible or better' },
+];
+
+/** Ends a message with a full stop, so another sentence can follow it. */
+const sentence = (text: string): string => (/[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** One setting: what it is on the left, its control on the right. */
 function Setting({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {
@@ -43,6 +55,11 @@ function Mini({ dark, half }: { dark?: boolean; half?: boolean }) {
           <i className="is-wanted" />
           <i />
         </span>
+      </span>
+      <span className="mini-side">
+        <b />
+        <i />
+        <i />
       </span>
     </span>
   );
@@ -79,16 +96,26 @@ function Account({ entry, onProblem }: { entry: AccountState; onProblem: (proble
             <small>{entry.problem ?? connectionWord(entry)}</small>
           </div>
         </div>
-        <label className="setting-control">
-          Listening
-          <input
-            type="checkbox"
-            role="switch"
-            className="switch"
-            checked={entry.listening}
-            onChange={(event) => void dibs().setListening(account.id, event.target.checked)}
-          />
-        </label>
+        <div className="setting-control">
+          <div className="segmented" role="radiogroup" aria-label={`Replies on ${account.name}`}>
+            <button type="button" role="radio" aria-checked={!live} onClick={() => void setMode('practice')}>
+              Practice
+            </button>
+            <button type="button" role="radio" aria-checked={live} disabled={!entry.liveAvailable} onClick={() => void setMode('live')}>
+              Live
+            </button>
+          </div>
+          <label className="setting-control">
+            Listening
+            <input
+              type="checkbox"
+              role="switch"
+              className="switch"
+              checked={entry.listening}
+              onChange={(event) => void dibs().setListening(account.id, event.target.checked)}
+            />
+          </label>
+        </div>
       </div>
 
       {removing ? (
@@ -101,20 +128,13 @@ function Account({ entry, onProblem }: { entry: AccountState; onProblem: (proble
           <button type="button" className="btn" onClick={() => setRemoving(false)}>
             Keep it
           </button>
-          <button type="button" className="btn btn-claim" onClick={() => void dibs().removeAccount(account.id)}>
+          {/* An ordinary button: red is kept for sending. */}
+          <button type="button" className="btn" onClick={() => void dibs().removeAccount(account.id)}>
             Remove account
           </button>
         </div>
       ) : (
         <div className="account-more">
-          <div className="segmented" role="radiogroup" aria-label={`Replies on ${account.name}`}>
-            <button type="button" role="radio" aria-checked={!live} onClick={() => void setMode('practice')}>
-              Practice
-            </button>
-            <button type="button" role="radio" aria-checked={live} disabled={!entry.liveAvailable} onClick={() => void setMode('live')}>
-              Live
-            </button>
-          </div>
           <span>
             {live
               ? 'Send posts your reply in the group.'
@@ -166,6 +186,7 @@ function KeyRow({ service, saved, failing }: { service: VisionService; saved: bo
   const [replacing, setReplacing] = useState(false);
   const { name } = VISION_CATALOGUE[service];
   const pasting = !saved || replacing;
+  const fieldId = `api-key-${service}`;
 
   const saveKey = async () => {
     const result = await dibs().setApiKey(service, key);
@@ -178,7 +199,7 @@ function KeyRow({ service, saved, failing }: { service: VisionService; saved: bo
   return (
     <Setting
       label={`${name} API key`}
-      htmlFor="api-key"
+      htmlFor={pasting ? fieldId : undefined}
       hint={<span role="status">{status ?? (saved ? (failing ?? 'Saved, encrypted on this computer.') : 'Not added yet.')}</span>}
     >
       {pasting ? (
@@ -190,7 +211,7 @@ function KeyRow({ service, saved, failing }: { service: VisionService; saved: bo
           }}
         >
           <input
-            id="api-key"
+            id={fieldId}
             type="password"
             autoFocus={replacing}
             autoComplete="off"
@@ -224,12 +245,12 @@ function KeyRow({ service, saved, failing }: { service: VisionService; saved: bo
           >
             {checking ? 'Checking…' : 'Check'}
           </button>
-          <button type="button" className="btn" onClick={() => (setReplacing(true), setStatus(null))}>
+          <button type="button" className="btn btn-quiet" onClick={() => (setReplacing(true), setStatus(null))}>
             Replace
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn btn-quiet"
             onClick={async () => {
               await dibs().clearApiKey(service);
               setStatus('Key removed.');
@@ -245,26 +266,63 @@ function KeyRow({ service, saved, failing }: { service: VisionService; saved: bo
 
 /**
  * The services that can look at photos, in the order they are tried. A row
- * opens to that service's key and its three models.
+ * says how its service stands and opens to that service's key and its three
+ * models. One is open at a time.
  */
 function Services({ state, save }: { state: AppState; save: (change: (next: SharedSettings) => void) => Promise<void> }) {
   const { order, models } = state.settings.vision;
   const { keys, failing } = state.vision;
-  const [openId, setOpenId] = useState<VisionService | null>(order[0] ?? null);
   const keyed = order.filter((id) => keys[id]);
+  // Until there is a key anywhere, the first service waits open for one.
+  const [openId, setOpenId] = useState<VisionService | null>(() => (keyed.length === 0 ? (order[0] ?? null) : null));
+  const [checking, setChecking] = useState<VisionService | null>(null);
+  /** What Check on a row found, kept for as long as the failure it was pressed for is the one shown. */
+  const [checked, setChecked] = useState<{ id: VisionService; after: string; ok: boolean; text: string } | null>(null);
+  // The order only matters, and can only be changed, once two services could answer.
+  const ranked = keyed.length > 1;
 
-  const place = (id: VisionService): string => {
-    if (!keys[id]) return 'No key yet';
+  useEscape(openId !== null, () => setOpenId(null));
+
+  const check = async (id: VisionService, after: string) => {
+    setChecking(id);
+    const result = await dibs().testApiKey(id);
+    setChecking(null);
+    setChecked({ id, after, ok: result.ok, text: result.ok ? 'The key works.' : result.error });
+  };
+
+  /** One place better among the services that have a key. */
+  const moveUp = (id: VisionService) => {
+    const above = keyed[keyed.indexOf(id) - 1];
+    if (!above) return;
+    void save((next) => {
+      const moved = order.filter((entry) => entry !== id);
+      moved.splice(moved.indexOf(above), 0, id);
+      next.vision.order = moved;
+    });
+  };
+
+  const note = (id: VisionService): { text: string; warn?: boolean } => {
+    if (!keys[id]) return { text: 'No key yet' };
+    const trouble = failing[id];
+    if (trouble) {
+      const found = checked?.id === id && checked.after === trouble ? checked : null;
+      if (found?.ok) return { text: found.text };
+      const covering = keyed.find((other) => other !== id && !failing[other]);
+      const cover = covering ? ` ${VISION_CATALOGUE[covering].name} is covering.` : '';
+      return { text: `Not answering: ${sentence(found?.text ?? trouble)}${cover}`, warn: true };
+    }
     const model = VISION_CATALOGUE[id].models.find((entry) => entry.id === models[id]);
-    const role = failing[id] ? 'not answering' : keyed[0] === id ? 'used first' : 'backup';
-    return `${model?.name ?? models[id]} · ${role}`;
+    return { text: `${model ? `${TIER_NAME[model.tier]}, ${model.name}` : models[id]}. Key saved.` };
   };
 
   return (
     <>
-      {order.map((id, at) => {
+      {order.map((id) => {
         const info = VISION_CATALOGUE[id];
         const open = openId === id;
+        const rank = ranked ? keyed.indexOf(id) : -1;
+        const trouble = keys[id] ? failing[id] : undefined;
+        const { text, warn } = note(id);
         return (
           <div className={['service', open && 'is-open'].filter(Boolean).join(' ')} key={id} aria-label={info.name} role="group">
             <div className="interest-head">
@@ -272,25 +330,21 @@ function Services({ state, save }: { state: AppState; save: (change: (next: Shar
                 <i className="chevron" aria-hidden="true">
                   ▶
                 </i>
-                <b className="rank" aria-hidden="true">
-                  {at + 1}
-                </b>
+                {rank >= 0 && (
+                  <b className="rank" aria-hidden="true">
+                    {rank + 1}
+                  </b>
+                )}
                 <strong>{info.name}</strong>
-                <span>{place(id)}</span>
+                <span className={warn ? 'is-warn' : undefined}>{text}</span>
               </button>
-              {at > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-quiet"
-                  aria-label={`Move ${info.name} up`}
-                  onClick={() =>
-                    void save((next) => {
-                      const moved = [...order];
-                      [moved[at - 1], moved[at]] = [moved[at]!, moved[at - 1]!];
-                      next.vision.order = moved;
-                    })
-                  }
-                >
+              {trouble && (
+                <button type="button" className="btn btn-quiet" disabled={checking === id} onClick={() => void check(id, trouble)}>
+                  {checking === id ? 'Checking…' : 'Check'}
+                </button>
+              )}
+              {rank > 0 && (
+                <button type="button" className="btn btn-quiet" aria-label={`Move ${info.name} up`} onClick={() => moveUp(id)}>
                   Move up
                 </button>
               )}
@@ -332,12 +386,26 @@ function Services({ state, save }: { state: AppState; save: (change: (next: Shar
   );
 }
 
-/** The people a photo can be forwarded to: a name to press and the number it goes to. */
+/**
+ * The people a photo can be forwarded to: a name to press and the number it goes
+ * to. Until someone is added it is one sentence and a button, since the
+ * WhatsApp contacts are already there to search.
+ */
 function Friends({ state, save }: { state: AppState; save: (change: (next: SharedSettings) => void) => Promise<void> }) {
   const { friends } = state.settings;
   const [name, setName] = useState('');
   const [number, setNumber] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const none = friends.length === 0;
+
+  // Escape puts the form away again while there is still nobody in the list.
+  useEscape(none && adding, () => {
+    setAdding(false);
+    setName('');
+    setNumber('');
+    setProblem(null);
+  });
 
   const add = async () => {
     const phone = cleanPhone(number);
@@ -348,65 +416,103 @@ function Friends({ state, save }: { state: AppState; save: (change: (next: Share
     await save((next) => void next.friends.push({ id: `f${Date.now().toString(36)}`, name: name.trim(), phone }));
     setName('');
     setNumber('');
+    setAdding(false);
   };
 
   return (
-    <ul className="rows friends">
-      {friends.map((friend) => (
-        <li className="setting" key={friend.id}>
-          <div className="setting-label">
-            <span>{friend.name}</span>
-            <small className="num">+{friend.phone}</small>
+    <div className="section">
+      {none ? (
+        <>
+          <div className="section-head">
+            <h2>People to forward to</h2>
+            {!adding && (
+              <button type="button" className="btn" onClick={() => setAdding(true)}>
+                Add a person
+              </button>
+            )}
           </div>
-          <div className="setting-control">
-            <button
-              type="button"
-              className="btn btn-quiet"
-              aria-label={`Remove ${friend.name}`}
-              onClick={() => void save((next) => void (next.friends = next.friends.filter((kept) => kept.id !== friend.id)))}
-            >
-              Remove
-            </button>
-          </div>
-        </li>
-      ))}
-      {friends.length < 20 && (
-        <li className="setting-block">
-          <form
-            className="friend-add"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void add();
-            }}
-          >
-            <input type="text" aria-label="Friend’s name" placeholder="Name" maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />
-            <input
-              type="text"
-              inputMode="tel"
-              aria-label="Friend’s WhatsApp number"
-              placeholder="Number with country code"
-              autoComplete="off"
-              value={number}
-              onChange={(event) => setNumber(event.target.value)}
-            />
-            <button type="submit" className="btn" disabled={!name.trim() || !number.trim()}>
-              Add
-            </button>
-          </form>
-          {problem && (
-            <p className="problem" role="alert">
-              {problem}
-            </p>
-          )}
-        </li>
+          <p className="muted small" style={{ maxWidth: '62ch' }}>
+            Your WhatsApp contacts are already there to search when you forward a photo. Add someone here only if they are not in your contacts. Nobody
+            added yet.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>People to forward to</h2>
+          <p>
+            Your WhatsApp contacts are already there to search when you forward a photo. Add someone here if they are not in your contacts, or to give
+            them a name you will find faster.
+          </p>
+        </>
       )}
-    </ul>
+      {(!none || adding) && (
+        <ul className="rows friends" style={none ? { marginTop: 12 } : undefined}>
+          {friends.map((friend) => (
+            <li className="setting" key={friend.id}>
+              <div className="setting-label">
+                <span>{friend.name}</span>
+                <small className="num">+{friend.phone}</small>
+              </div>
+              <div className="setting-control">
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  aria-label={`Remove ${friend.name}`}
+                  onClick={() => void save((next) => void (next.friends = next.friends.filter((kept) => kept.id !== friend.id)))}
+                >
+                  Remove
+                </button>
+              </div>
+            </li>
+          ))}
+          {friends.length < 20 && (
+            <li className="setting-block">
+              <form
+                className="friend-add"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void add();
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Friend’s name"
+                  placeholder="Name"
+                  maxLength={40}
+                  autoFocus={none}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+                <input
+                  type="text"
+                  inputMode="tel"
+                  aria-label="Friend’s WhatsApp number"
+                  placeholder="Number with country code"
+                  autoComplete="off"
+                  value={number}
+                  onChange={(event) => setNumber(event.target.value)}
+                />
+                <button type="submit" className="btn" disabled={!name.trim() || !number.trim()}>
+                  Add
+                </button>
+              </form>
+              {problem && (
+                <p className="problem" role="alert">
+                  {problem}
+                </p>
+              )}
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
   );
 }
 
 export function SettingsView({ state, onLink }: { state: AppState; onLink: () => void }) {
   const [problem, setProblem] = useState<string | null>(null);
-  const { settings, vision } = state;
+  const { settings, vision, accounts } = state;
+  const keyed = settings.vision.order.filter((id) => vision.keys[id]).length;
 
   const save = async (change: (next: SharedSettings) => void) => {
     const next = structuredClone(settings);
@@ -414,6 +520,20 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
     const result = await dibs().saveSettings(next);
     setProblem(result.ok ? null : `Could not save that: ${result.error}`);
   };
+
+  // It is kept with what you collect, since it is part of how a photo is judged.
+  const setPromptAt = async (promptAt: PromptAt) => {
+    if (promptAt === state.profile.promptAt) return;
+    const result = await dibs().saveProfile({ ...state.profile, promptAt });
+    setProblem(result.ok ? null : `Could not save that: ${result.error}`);
+  };
+
+  const claimsToday =
+    accounts.length === 0
+      ? ''
+      : accounts.length === 1
+        ? ` ${accounts[0]!.claimsToday} today.`
+        : ` ${accounts.map((entry) => `${entry.account.name} ${entry.claimsToday}`).join(', ')} today.`;
 
   return (
     <section className="view" aria-labelledby="settings-title">
@@ -430,21 +550,27 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
         <div className="section" style={{ marginTop: 0 }}>
           <div className="section-head">
             <h2>Accounts</h2>
-            <button type="button" className="btn" onClick={onLink}>
-              {state.accounts.length === 0 ? 'Link an account' : 'Link another account'}
+            <button type="button" className={accounts.length === 0 ? 'btn btn-strong' : 'btn'} onClick={onLink}>
+              {accounts.length === 0 ? 'Link an account' : 'Link another account'}
             </button>
           </div>
-          <ul className="rows account-list">
-            {state.accounts.length === 0 && <li className="setting muted">No account is linked yet.</li>}
-            {state.accounts.map((entry) => (
-              <Account key={entry.account.id} entry={entry} onProblem={setProblem} />
-            ))}
-          </ul>
+          {accounts.length === 0 ? (
+            <p className="muted small">No account is linked yet.</p>
+          ) : (
+            <ul className="rows account-list">
+              {accounts.map((entry) => (
+                <Account key={entry.account.id} entry={entry} onProblem={setProblem} />
+              ))}
+            </ul>
+          )}
         </div>
 
         <div className="section">
           <h2>Recognising photos</h2>
-          <p>Photos from the groups you watch go to the first service here that has a key. If it does not answer, the next one is asked.</p>
+          <p>
+            Photos from the groups you watch go to the first service here that has a key.
+            {keyed > 1 && ' If it does not answer, the next one is asked.'}
+          </p>
           <div className="rows">
             <Services state={state} save={save} />
             <Setting
@@ -463,17 +589,31 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
         </div>
 
         <div className="section">
-          <h2>People to forward to</h2>
-          <p>
-            Your WhatsApp contacts are already there to search when you forward a photo. Add someone here if they are not in your contacts, or to give
-            them a name you will find faster.
-          </p>
-          <Friends state={state} save={save} />
-        </div>
-
-        <div className="section">
-          <h2>Prompts</h2>
+          <h2>Asking you</h2>
           <div className="rows">
+            <div className="setting-block">
+              <div className="setting-label">
+                <span>When to interrupt you</span>
+                <small>Weaker matches still show in the feed, without a prompt.</small>
+              </div>
+              <div className="levels" role="radiogroup" aria-label="Ask me when a match is">
+                {LEVELS.map((level) => (
+                  <button
+                    key={level.value}
+                    type="button"
+                    role="radio"
+                    className="level"
+                    aria-checked={state.profile.promptAt === level.value}
+                    onClick={() => void setPromptAt(level.value)}
+                  >
+                    <span aria-hidden="true">
+                      <Studs level={level.value} />
+                    </span>
+                    {level.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <Setting label="Close an unanswered prompt after" htmlFor="timeout">
               <Amount id="timeout" unit="sec" value={settings.prompt.timeoutSec} min={15} max={600} onCommit={(value) => void save((next) => void (next.prompt.timeoutSec = value))} />
             </Setting>
@@ -492,14 +632,21 @@ export function SettingsView({ state, onLink }: { state: AppState; onLink: () =>
         <div className="section">
           <h2>Claim limits</h2>
           <div className="rows">
-            <Setting label="Claims a day, for each account" htmlFor="per-day">
+            <Setting
+              label="Claims a day, for each account"
+              htmlFor="per-day"
+              hint={<span className="num">Yours and the ones Dibs sends by itself.{claimsToday}</span>}
+            >
               <Amount id="per-day" value={settings.limits.maxClaimsPerDay} min={1} max={200} onCommit={(value) => void save((next) => void (next.limits.maxClaimsPerDay = value))} />
             </Setting>
             <Setting label="Shortest gap between claims" htmlFor="gap">
               <Amount id="gap" unit="sec" value={settings.limits.minGapSec} min={1} max={60} onCommit={(value) => void save((next) => void (next.limits.minGapSec = value))} />
             </Setting>
           </div>
+          <p className="order">What Dibs may spend by itself in a day is set on What you collect.</p>
         </div>
+
+        <Friends state={state} save={save} />
 
         <div className="section">
           <h2>Appearance</h2>

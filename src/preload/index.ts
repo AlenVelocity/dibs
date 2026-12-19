@@ -35,7 +35,12 @@ const api: DibsApi = {
   clearApiKey: (service) => ipcRenderer.invoke('key:clear', service),
   testApiKey: (service) => ipcRenderer.invoke('key:test', service),
   exportProfile: () => ipcRenderer.invoke('profile:export'),
-  importProfile: () => ipcRenderer.invoke('profile:import'),
+  chooseImport: () => ipcRenderer.invoke('profile:import'),
+  confirmImport: () => ipcRenderer.invoke('profile:import-confirm'),
+  cancelImport: () => ipcRenderer.invoke('profile:import-cancel'),
+  pauseByItself: () => ipcRenderer.invoke('byitself:pause'),
+  resumeByItself: () => ipcRenderer.invoke('byitself:resume'),
+  suggestCharacters: (series, aliases) => ipcRenderer.invoke('series:suggest', series, aliases),
   showMain: () => ipcRenderer.invoke('window:show-main'),
 };
 

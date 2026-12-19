@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
-import type { ItemView } from '../../core/types.ts';
-import { hasBudgets } from '../../core/interests.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { FigureView, ItemView } from '../../core/types.ts';
+import { hasBudgets, hasWords, repliesByItself, sameName, type Profile } from '../../core/interests.ts';
 import { VISION_CATALOGUE } from '../../core/vision/models.ts';
 import type { AccountState, AppState } from '../../shared/api.ts';
+import { wouldReply } from '../../core/budget.ts';
+import { repliedByItself } from '../../shared/by-itself.ts';
 import { lotsOf } from '../../shared/lots.ts';
 import { dayTime } from '../../shared/when.ts';
 import {
@@ -20,16 +22,21 @@ import {
   standing,
   Strip,
   Studs,
+  Why,
 } from '../components.tsx';
 import { dibs } from '../state.ts';
+
+/** What the feed can be narrowed to. */
+export type FeedFilter = 'all' | 'wanted' | 'itself';
 
 const isWanted = (item: ItemView) => item.status === 'match' || item.status === 'maybe';
 
 function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean; onSelect: () => void }) {
-  const gone = item.availability === 'claimed-by-other' || item.availability === 'removed' || item.missed;
+  const gone = item.availability === 'claimed-by-other' || item.availability === 'removed' || item.availability === 'not-for-sale' || item.missed;
   const flag = standing(item);
   const several = item.figures.length > 1;
   const marked = item.figures.filter((figure) => figure.outcome !== 'skip');
+  const itself = repliedByItself(item);
   const classes = ['tile', flag?.kind === 'asking' && 'is-asking', gone && 'is-gone', !isWanted(item) && 'is-quiet'].filter(Boolean).join(' ');
   return (
     <button type="button" className={classes} aria-pressed={selected} onClick={onSelect} data-status={item.status}>
@@ -52,12 +59,16 @@ function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean;
             <span className="clip">
               of {item.figures.length}
               {item.sale.mode === 'set' ? ', sold as a set' : ''}
+              {itself ? ', by itself' : ''}
             </span>
           </>
         ) : item.best && isWanted(item) ? (
           <>
             <Studs level={item.best.confidence} />
-            <span className="clip">{item.best.interestName}</span>
+            <span className="clip">
+              {itself ? 'By itself · ' : ''}
+              {item.best.interestName}
+            </span>
           </>
         ) : item.status === 'skip' ? (
           item.note ? 'Already crossed out' : several ? 'None on your list' : 'Not on your list'
@@ -71,7 +82,114 @@ function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean;
   );
 }
 
-function Detail({ item, account }: { item: ItemView; account: AccountState }) {
+const known = (text: string | null | undefined): string => (text && text !== 'unclear' ? text.trim() : '');
+const shorten = (text: string, most = 22): string => (text.length > most ? 'this' : text);
+
+/**
+ * Two quiet ways to turn a wrong call into a rule, from the photo it was wrong
+ * about: leave something out from now on, or start collecting what Dibs passed
+ * over. The photo itself stays as it was read.
+ */
+function Teach({ item, profile, onCollect }: { item: ItemView; profile: Profile; onCollect: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [said, setSaid] = useState<{ text: string; bad: boolean } | null>(null);
+  const live = item.figures.filter((figure) => !figure.crossedOut);
+  const wanted = live.filter((figure) => figure.best && figure.outcome !== 'skip');
+  const passed = live.find((figure) => !figure.best && known(figure.identified) && !figure.rule);
+  // What the box for Never these starts with: what the photo was taken to be.
+  const seen = known(wanted[0]?.identified) || known(live[0]?.identified) || known(item.identified);
+  const [never, setNever] = useState(seen);
+  const choicesBox = useRef<HTMLDivElement>(null);
+  // The choices open at the foot of the details, so they are brought into view.
+  useEffect(() => {
+    if (open) choicesBox.current?.scrollIntoView({ block: 'nearest' });
+  }, [open]);
+
+  /** The characters Dibs asked about here, each with its series, once. */
+  const characters = wanted.flatMap((figure: FigureView) => {
+    const best = figure.best!;
+    const series = profile.interests.find((interest) => interest.id === best.interestId);
+    return best.character && series ? [{ character: best.character, series }] : [];
+  });
+  const choices = characters.filter((entry, index) => characters.findIndex((other) => other.character === entry.character && other.series.id === entry.series.id) === index);
+
+  const save = async (next: Profile, done: string) => {
+    const result = await dibs().saveProfile(next);
+    setSaid(result.ok ? { text: done, bad: false } : { text: result.error, bad: true });
+    if (result.ok) setOpen(false);
+  };
+
+  const leaveOut = ({ character, series }: (typeof choices)[number]) => {
+    const interests = profile.interests.map((interest) => {
+      if (interest.id !== series.id) return interest;
+      // In a series set to Only these, leaving someone out means taking them off that list.
+      if (interest.want === 'only') return { ...interest, only: interest.only.filter((name) => !sameName(character, name)) };
+      return interest.except.some((name) => sameName(character, name)) ? interest : { ...interest, except: [...interest.except, character].slice(0, 60) };
+    });
+    void save({ ...profile, interests }, `${character} is left out of ${series.name} from the next photo on.`);
+  };
+
+  const addNever = () => {
+    const label = never.trim().slice(0, 80);
+    if (!label) return;
+    if (profile.never.some((kept) => hasWords(label, kept))) return setSaid({ text: `“${label}” is already covered by Never these.`, bad: false });
+    void save({ ...profile, never: [...profile.never, label].slice(0, 60) }, `“${label}” is on Never these from the next photo on.`);
+  };
+
+  if (live.length === 0) return null;
+  return (
+    <div className="teach">
+      <div className="row">
+        <button type="button" className="btn btn-quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
+          Not for me…
+        </button>
+        {passed && (
+          <button type="button" className="btn btn-quiet" onClick={() => onCollect(known(passed.identified))}>
+            I collect {shorten(known(passed.identified))}…
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="teach-choices" ref={choicesBox}>
+          {choices.map((choice) => (
+            <button type="button" className="btn" key={`${choice.series.id}-${choice.character}`} onClick={() => leaveOut(choice)}>
+              Not {choice.character}, in {choice.series.name}
+            </button>
+          ))}
+          <form
+            className="teach-never"
+            onSubmit={(event) => {
+              event.preventDefault();
+              addNever();
+            }}
+          >
+            <label htmlFor={`never-${item.id}`}>Never</label>
+            <input id={`never-${item.id}`} type="text" value={never} maxLength={80} placeholder="A series or a character" onChange={(event) => setNever(event.target.value)} />
+            <button type="submit" className="btn" disabled={!never.trim()}>
+              Add
+            </button>
+          </form>
+          <p className="muted small">Skipped wherever it turns up. Shorten it to the part that matters.</p>
+        </div>
+      )}
+      {said && (
+        <p className={said.bad ? 'problem' : 'ok'} role={said.bad ? 'alert' : 'status'}>
+          {said.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What the line that gives the reason is called, by what Dibs did. */
+function whyLabel(item: ItemView): string {
+  if (item.part) return 'Why Dibs asked';
+  if (repliedByItself(item)) return 'Why';
+  if (item.promptState === null && (item.status === 'skip' || item.status === 'maybe')) return 'Why not asked';
+  return 'Why Dibs asked';
+}
+
+function Detail({ item, account, profile, onCollect }: { item: ItemView; account: AccountState; profile: Profile; onCollect: (name: string) => void }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [forwarding, setForwarding] = useState(false);
   const practice = account.settings.mode !== 'live';
@@ -96,6 +214,15 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
           <dt>Where it stands</dt>
           <dd>{itemStanding(item)}</dd>
         </div>
+        {/* Left out when "Where it stands" already says the same thing. */}
+        {item.why && item.why !== itemStanding(item) && (
+          <div>
+            <dt>{whyLabel(item)}</dt>
+            <dd>
+              <Why text={item.why} />
+            </dd>
+          </div>
+        )}
         {!several && item.best && (
           <div>
             <dt>How sure</dt>
@@ -198,6 +325,7 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
           )}
         </div>
       )}
+      {!prompt && !forwarding && item.figures.length > 0 && <Teach item={item} profile={profile} onCollect={onCollect} />}
       {problem && (
         <p className="problem" role="alert">
           {problem}
@@ -210,21 +338,37 @@ function Detail({ item, account }: { item: ItemView; account: AccountState }) {
 export function Feed({
   state,
   account,
+  filter,
+  onFilter,
   onChooseCollection,
+  onCollect,
   onChooseGroups,
   onOpenSettings,
 }: {
   state: AppState;
   account: AccountState;
+  filter: FeedFilter;
+  onFilter: (next: FeedFilter) => void;
   onChooseCollection: () => void;
+  /** Opens What you collect with this name typed into the add box. */
+  onCollect: (name: string) => void;
   onChooseGroups: () => void;
   onOpenSettings: () => void;
 }) {
-  const [filter, setFilter] = useState<'all' | 'wanted'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const items = account.feed.items;
   const { id } = account.account;
-  const shown = useMemo(() => (filter === 'wanted' ? items.filter(isWanted) : items), [items, filter]);
+  const { profile, byItself } = state;
+  // Whether Dibs is replying by itself right now: the switch, a price, a limit, and nothing has stopped it.
+  const replying = repliesByItself(profile) && !byItself.stopped;
+  const shown = useMemo(() => {
+    if (filter === 'wanted') return items.filter(isWanted);
+    if (filter !== 'itself') return items;
+    // What Dibs replied to by itself. While it is not replying, also what it would have, so the prices can be judged first.
+    const word = (item: ItemView) => account.settings.groups[item.ref.groupId]?.claimText ?? 'Sold';
+    return items.filter((item) => repliedByItself(item) || (!replying && wouldReply(item, profile, word(item)) !== null));
+  }, [items, filter, replying, profile, account.settings.groups]);
+  const anyItself = useMemo(() => items.some(repliedByItself), [items]);
   const lots = useMemo(() => lotsOf(shown), [shown]);
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const nothingCollected = state.profile.interests.filter((interest) => interest.enabled).length === 0;
@@ -235,7 +379,6 @@ export function Feed({
   const standIn = keyed.find((id) => !state.vision.failing[id]);
   const watching = Object.values(account.settings.groups).filter((group) => group.watching).length;
   const { connection } = account.feed;
-  const budgets = state.profile.budgetsOn && hasBudgets(state.profile);
 
   const standingNow = !account.listening
     ? 'Paused. Nothing is read until listening is back on.'
@@ -244,9 +387,11 @@ export function Feed({
         ? 'Connecting to WhatsApp…'
         : 'Not connected. Dibs keeps trying.'
       : account.settings.mode === 'live'
-        ? budgets
-          ? 'Live. A reply is posted when you press Send, or by itself for a figure within your budget.'
-          : 'Live. A reply is posted only when you press Send.'
+        ? replying
+          ? 'Live. A reply is posted when you press Send, or by itself for a figure within your price.'
+          : repliesByItself(profile)
+            ? 'Live. A reply is posted only when you press Send. Replying by itself is stopped.'
+            : 'Live. A reply is posted only when you press Send.'
         : real
           ? 'Practice mode. Nothing is posted.'
           : 'Practice mode. Made-up sales, nothing is sent.';
@@ -353,14 +498,34 @@ export function Feed({
         ) : (
           <>
             <div className="segmented" role="group" aria-label="Show" style={{ marginBottom: 24 }}>
-              <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+              <button type="button" aria-pressed={filter === 'all'} onClick={() => onFilter('all')}>
                 Everything
               </button>
-              <button type="button" aria-pressed={filter === 'wanted'} onClick={() => setFilter('wanted')}>
+              <button type="button" aria-pressed={filter === 'wanted'} onClick={() => onFilter('wanted')}>
                 Wanted
               </button>
+              {(filter === 'itself' || anyItself || hasBudgets(profile)) && (
+                <button type="button" aria-pressed={filter === 'itself'} onClick={() => onFilter('itself')}>
+                  By itself
+                </button>
+              )}
             </div>
-            {lots.length === 0 && <p className="muted">Nothing on your list in what has been posted so far.</p>}
+            {filter === 'itself' && !replying && lots.length > 0 && (
+              <p className="muted small" style={{ margin: '-12px 0 16px' }}>
+                {repliesByItself(profile)
+                  ? 'Replying by itself is stopped. These are what Dibs replied to, and what it would have.'
+                  : 'Replying by itself is off. These are the photos Dibs would have replied to with your prices as they are.'}
+              </p>
+            )}
+            {lots.length === 0 && (
+              <p className="muted">
+                {filter !== 'itself'
+                  ? 'Nothing on your list in what has been posted so far.'
+                  : replying
+                    ? 'Dibs has not replied to anything here by itself.'
+                    : 'With your prices as they are, Dibs would not have replied to anything here by itself.'}
+              </p>
+            )}
             {lots.map((lot) => (
               <section className="lot" key={lot.id}>
                 <div className="lot-head">
@@ -387,7 +552,7 @@ export function Feed({
           </>
         )}
       </section>
-      {selected && <Detail key={selected.id} item={selected} account={account} />}
+      {selected && <Detail key={selected.id} item={selected} account={account} profile={profile} onCollect={onCollect} />}
     </div>
   );
 }
