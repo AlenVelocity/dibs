@@ -14,10 +14,14 @@ const BestSchema = z.object({
   reason: z.string(),
 });
 
+// Feeds kept by an earlier build do not say who took anything. A buyer that no longer reads right is dropped, not the photo.
+const BuyerSchema = z.object({ name: z.string().max(80).nullable(), phone: z.string().regex(/^\d{8,15}$/).nullable() });
+
 const FigureSchema = z.object({
   number: z.number(),
   crossedOut: z.boolean(),
   takenBy: z.enum(['other', 'me']).nullable(),
+  buyer: BuyerSchema.nullable().catch(null),
   identified: z.string(),
   outcome: z.enum(['match', 'maybe', 'skip']),
   best: BestSchema.nullable(),
@@ -63,6 +67,7 @@ const ItemSchema = z.object({
     .nullable()
     .default(null),
   availability: z.enum(['open', 'claimed-by-other', 'claimed-by-me', 'removed', 'not-for-sale']),
+  buyer: BuyerSchema.nullable().catch(null),
   missed: z.boolean(),
   promptState: z.enum(['open', 'declined', 'expired', 'withdrawn', 'approved']).nullable(),
   claim: ClaimSchema.nullable(),

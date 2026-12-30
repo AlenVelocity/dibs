@@ -187,6 +187,8 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(card.locator('.figures li')).toHaveCount(2);
     await expect(card.locator('.figures li').nth(1)).toContainText('Tifa Lockhart');
     await expect(card.locator('.figures li').nth(1)).toContainText('Taken');
+    // Whoever took it is named, with their number.
+    await expect(card.locator('.figures li').nth(1).locator('.figure-buyer')).toHaveText('Taken by Dev Malhotra+12025550147');
     await expect(card.locator('.card-body')).not.toContainText('Naruto');
     await expect.poll(() => cardFit(card)).toMatchObject({ spareWidth: 0, spareHeight: 0 });
     await expect(reply(card)).toHaveValue('Sold 1');
@@ -253,11 +255,14 @@ test('practice: get ready without an account, link one, edit the reply, and send
     await expect(main.locator('.tile', { hasText: 'Cloud Strife and Tifa Lockhart' }).locator('.flag')).toHaveText('Practice');
     await expect(main.locator('.tile', { hasText: 'Gojo (Jujutsu Kaisen)' })).toHaveAttribute('data-status', 'skip');
     await expect(main.locator('.tile', { hasText: 'Squall Leonhart' })).toHaveAttribute('data-status', 'maybe');
+    await expect(main.locator('.tile', { hasText: 'Sephiroth' }).locator('.tile-sub')).toHaveText('Taken by Dev Malhotra');
     await main.locator('.tile', { hasText: 'Sephiroth' }).click();
-    await expect(main.locator('.detail')).toContainText('Missed. Another buyer claimed it first.');
+    await expect(main.locator('.detail')).toContainText('Missed. Dev Malhotra claimed it first.');
+    await expect(main.locator('.detail .facts div', { hasText: 'Taken by' }).locator('dd')).toHaveText('Dev Malhotra+12025550147');
     await shot(main, '07-feed');
     await main.locator('.tile', { hasText: 'Cloud Strife and Tifa Lockhart' }).click();
     await expect(main.locator('.detail .figures li')).toHaveCount(3);
+    await expect(main.locator('.detail .figure-buyer')).toHaveText(['Taken by Dev Malhotra+12025550147']);
     await expect(main.locator('.detail')).toContainText('Seller wrote');
     await shot(main, '08-detail-numbered');
 

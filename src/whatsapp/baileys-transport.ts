@@ -1,7 +1,7 @@
 import type { proto, WAMessage, WAMessageKey } from 'baileys';
 import type { Person } from '../core/people.ts';
 import { NotSentError, type Transport } from '../core/transport.ts';
-import { refKey, type ConnectionState, type GroupInfo, type MessageRef, type TransportEvent } from '../core/types.ts';
+import { refKey, type Buyer, type ConnectionState, type GroupInfo, type MessageRef, type TransportEvent } from '../core/types.ts';
 
 /** The events this transport listens to, in the shape Baileys delivers them. */
 export interface WaEvents {
@@ -47,6 +47,11 @@ export interface WaSocket {
    */
   syncContacts(all: boolean): Promise<void>;
   /**
+   * The phone address behind a hidden id (one ending in @lid), from what this
+   * device already knows. Null when it does not know.
+   */
+  phoneFor?(lid: string): Promise<string | null>;
+  /**
    * The small profile picture of a group or a person, by address. Null when
    * there is none. Rejects, with WhatsApp's status code where there is one,
    * when it is not shown to this account or could not be fetched.
@@ -76,6 +81,8 @@ export interface BaileysTransportOptions {
   onContacts?: (people: Person[]) => void;
   /** False when none are kept yet, so the whole address book is asked for once. */
   hasContacts?: () => boolean;
+  /** The name a number is saved under on this account, if it is. Preferred over the name the person set themselves. */
+  nameOf?: (phone: string) => string | null;
 }
 
 // Values of proto.Message.ProtocolMessage.Type and proto.WebMessageInfo.StubType.
@@ -151,6 +158,9 @@ function photoOnly(message: WAMessage): WAMessage | null {
 }
 
 const PHONE_ADDRESS = /^(\d{8,15})(?::\d+)?@s\.whatsapp\.net$/;
+
+/** The number in a phone address, digits only. Null for a hidden id or anything else. */
+const phoneIn = (address: string | null | undefined): string | null => PHONE_ADDRESS.exec(address ?? '')?.[1] ?? null;
 
 /** A contact as a name and a number. One with no saved name, or no number WhatsApp will tell, is left out. */
 function personOf(contact: WaContact): Person | null {
@@ -429,7 +439,26 @@ export class BaileysTransport implements Transport {
     const text = content.extendedTextMessage?.text ?? content.conversation;
     if (typeof text !== 'string' || !text.trim()) return;
     const quotedMessageId = content.extendedTextMessage?.contextInfo?.stanzaId ?? null;
-    this.inOrder(groupId, () => this.emit({ type: 'reply', groupId, senderId, fromMe, quotedMessageId, text, timestamp }));
+    this.inOrder(groupId, async () => {
+      // Someone else's reply to a message may be a claim, so who sent it is worked out: the feed says who took what.
+      const who = fromMe || !quotedMessageId ? null : await this.whoSent(socket, message);
+      this.emit({ type: 'reply', groupId, senderId, fromMe, quotedMessageId, text, timestamp, ...(who ? { who } : {}) });
+    });
+  }
+
+  /**
+   * Who sent a group message: their number and a name. In most groups WhatsApp
+   * now names senders by a hidden id and gives the phone address beside it;
+   * when it does not, this device may know which number the id stands for. The
+   * name is the one the number is saved under, else the one they set themselves.
+   */
+  private async whoSent(socket: WaSocket, message: WAMessage): Promise<Buyer | null> {
+    const { participant, participantAlt } = message.key;
+    let phone = phoneIn(participantAlt) ?? phoneIn(participant);
+    if (!phone && participant?.endsWith('@lid') && socket.phoneFor) phone = phoneIn(await socket.phoneFor(participant).catch(() => null));
+    const saved = phone ? this.options.nameOf?.(phone)?.trim() : null;
+    const name = (saved || message.pushName?.trim() || '').slice(0, 80) || null;
+    return name || phone ? { name, phone } : null;
   }
 
   private remember(ref: MessageRef, message: WAMessage): void {

@@ -10,6 +10,7 @@ import {
   refKey,
   REFUSAL_TEXT,
   type Availability,
+  type Buyer,
   type ClaimOutcome,
   type ConnectionState,
   type ItemImage,
@@ -32,6 +33,13 @@ const MAX_FIGURES = 40;
 const SUMMARY = 'A summary of what was sold';
 const SUMMARY_WHY = 'The caption says this is a summary, not something for sale. Dibs never asks about one or replies to it.';
 const NOT_AN_OFFER_WHY = 'Not something for sale. Dibs read this as a summary or a notice, so it did not ask.';
+
+/** A sender as a buyer worth keeping: a name of sensible length and a plain number. Null when neither is known. */
+function buyerOf(who: Buyer | undefined): Buyer | null {
+  const name = who?.name?.trim().slice(0, 80) || null;
+  const phone = who?.phone && /^\d{8,15}$/.test(who.phone) ? who.phone : null;
+  return name || phone ? { name, phone } : null;
+}
 
 /**
  * Makes a verdict safe to claim by: every figure needs its own positive
@@ -102,7 +110,7 @@ export class Engine {
   private unsubscribe: (() => void) | null = null;
   private readonly pending = new Set<Promise<void>>();
   /** Claims for numbered figures that arrived before the photo was checked. */
-  private readonly early = new Map<string, { numbers: number[]; by: 'me' | 'other' }[]>();
+  private readonly early = new Map<string, { numbers: number[]; by: 'me' | 'other'; who: Buyer | null }[]>();
   /** The item number each seller last typed, for the ones who number their items. */
   private readonly lastItemNo = new Map<string, number>();
   /** For each photo, the seller's item number before it. A caption is read against that every time. */
@@ -396,6 +404,7 @@ export class Engine {
       why: null,
       part: null,
       availability: 'open',
+      buyer: null,
       missed: false,
       promptState: null,
       claim: null,
@@ -453,6 +462,7 @@ export class Engine {
         number: figure.number,
         crossedOut: figure.crossedOut,
         takenBy: null,
+        buyer: null,
         identified: figure.identified,
         outcome: decision.figures[index]!.outcome,
         best: decision.figures[index]!.best,
@@ -467,7 +477,7 @@ export class Engine {
 
       // The item, or figures in it, may have been claimed while the photo was being checked.
       if (item.availability !== 'open') this.takeAll(item);
-      for (const claim of this.early.get(item.id) ?? []) this.take(item, claim.numbers, claim.by);
+      for (const claim of this.early.get(item.id) ?? []) this.take(item, claim.numbers, claim.by, claim.who);
       this.early.delete(item.id);
       if (item.availability === 'open' && item.figures.length > 0 && !item.figures.some(isAvailable)) {
         item.availability = item.figures.some((figure) => figure.takenBy === 'other') ? 'claimed-by-other' : 'claimed-by-me';
@@ -505,16 +515,18 @@ export class Engine {
     if (!item) return;
 
     const by = event.fromMe ? 'me' : 'other';
+    // Who it went to, when that was someone else and WhatsApp said who.
+    const who = by === 'other' ? buyerOf(event.who) : null;
     const claim = claimedNumbers(event.text);
     const checking = item.status === 'checking';
     // "Sold 2" takes one figure out of a photo of several, unless they sell as a set.
     if (!claim.all && item.sale.mode !== 'set' && (item.figures.length > 1 || checking)) {
       if (checking) {
-        this.early.set(id, [...(this.early.get(id) ?? []), { numbers: claim.numbers, by }]);
+        this.early.set(id, [...(this.early.get(id) ?? []), { numbers: claim.numbers, by, who }]);
         return;
       }
       if (item.availability !== 'open') return;
-      if (!this.take(item, claim.numbers, by)) return;
+      if (!this.take(item, claim.numbers, by, who)) return;
       if (!item.figures.some(isAvailable)) {
         item.availability = item.figures.some((figure) => figure.takenBy === 'other') ? 'claimed-by-other' : 'claimed-by-me';
       }
@@ -522,7 +534,7 @@ export class Engine {
       return;
     }
     if (by === 'me') this.markGone(id, 'claimed-by-me', 'You claimed it from another device.');
-    else this.markGone(id, 'claimed-by-other', 'Someone else claimed it first.');
+    else this.markGone(id, 'claimed-by-other', who?.name ? `${who.name} claimed it first.` : 'Someone else claimed it first.', who);
   }
 
   /**
@@ -564,12 +576,13 @@ export class Engine {
     return { after: this.numberedAfter.get(itemId) ?? null };
   }
 
-  /** Marks numbered figures as taken. Returns false when nothing changed. */
-  private take(item: ItemView, numbers: number[], by: 'me' | 'other'): boolean {
+  /** Marks numbered figures as taken, and by whom when it was someone else. Returns false when nothing changed. */
+  private take(item: ItemView, numbers: number[], by: 'me' | 'other', who: Buyer | null = null): boolean {
     let changed = false;
     for (const figure of item.figures) {
       if (numbers.includes(figure.number) && isAvailable(figure)) {
         figure.takenBy = by;
+        figure.buyer = by === 'other' ? who : null;
         changed = true;
       }
     }
@@ -579,7 +592,11 @@ export class Engine {
   private takeAll(item: ItemView): void {
     const by = item.availability === 'claimed-by-me' ? 'me' : item.availability === 'claimed-by-other' ? 'other' : null;
     if (!by) return;
-    for (const figure of item.figures) if (isAvailable(figure)) figure.takenBy = by;
+    for (const figure of item.figures) {
+      if (!isAvailable(figure)) continue;
+      figure.takenBy = by;
+      figure.buyer = by === 'other' ? item.buyer : null;
+    }
   }
 
   /** Brings an open prompt in line with which figures are still there. */
@@ -630,10 +647,12 @@ export class Engine {
     item.why = SUMMARY_WHY;
   }
 
-  private markGone(id: string, availability: Exclude<Availability, 'open'>, why: string): void {
+  /** `who` is the buyer it went to, when it was claimed by someone else and WhatsApp said who. */
+  private markGone(id: string, availability: Exclude<Availability, 'open'>, why: string, who: Buyer | null = null): void {
     const item = this.items.get(id);
     if (!item || item.availability !== 'open') return;
     item.availability = availability;
+    item.buyer = availability === 'claimed-by-other' ? who : null;
     this.takeAll(item);
     if (this.options.gate.withdraw(id, why)) {
       item.promptState = 'withdrawn';

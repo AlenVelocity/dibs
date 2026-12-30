@@ -1,13 +1,13 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { MAX_CLAIM_LENGTH } from '../core/listing.ts';
 import { findPeople, MAX_PICKED, shownPhone, type Person } from '../core/people.ts';
-import { confidenceRank, REFUSAL_TEXT, type Confidence, type FigureView, type ForwardNote, type ItemView, type PromptView } from '../core/types.ts';
+import { confidenceRank, REFUSAL_TEXT, type Buyer, type Confidence, type FigureView, type ForwardNote, type ItemView, type PromptView } from '../core/types.ts';
 import { mediaUrl, pictureUrl, type PeopleList, type PictureOf } from '../shared/api.ts';
-import { figureName, priceLabel } from '../shared/naming.ts';
+import { buyerName, figureName, oneBuyer, priceLabel, takerOf } from '../shared/naming.ts';
 import { clock } from '../shared/when.ts';
 import { dibs, usePictureVersion, useSeen } from './state.ts';
 
-export { figureName, itemName, priceLabel, saleSentence } from '../shared/naming.ts';
+export { buyerName, figureName, itemName, priceLabel, saleSentence, takerOf } from '../shared/naming.ts';
 
 const CONFIDENCE_WORD: Record<Confidence, string> = {
   certain: 'Certain',
@@ -152,24 +152,44 @@ const figureNote = (figure: FigureView): string | null => {
   return null;
 };
 
+/** Who took something: the name, then the number that tells two people of one name apart. */
+export function BuyerTag({ buyer }: { buyer: Buyer }) {
+  return (
+    <span className="buyer">
+      {buyer.name && <span className="buyer-name">{buyer.name}</span>}
+      {buyer.phone && <span className="buyer-phone num">{shownPhone(buyer.phone)}</span>}
+    </span>
+  );
+}
+
 /**
  * The figures in a photo, by number. `wantedOnly` leaves out the ones that are
  * not on the list: on the card the photo already shows them, and only the
- * wanted ones decide what to reply.
+ * wanted ones decide what to reply. A figure another buyer took says who, unless
+ * one buyer took the whole photo and that is said once beside it.
  */
 export function FigureList({ item, wantedOnly = false }: { item: ItemView; wantedOnly?: boolean }) {
   const wanted = item.figures.filter((figure) => figure.best && figure.outcome !== 'skip');
   const shown = wantedOnly && wanted.length > 0 ? wanted : item.figures;
+  // One buyer took the whole photo: the details say so once, not on every row.
+  const sayOnce = takerOf(item) !== null;
   return (
     <ol className="figures" aria-label={shown.length < item.figures.length ? 'Figures on your list in this photo' : 'Figures in this photo'}>
       {shown.map((figure) => {
         const note = figureNote(figure);
+        const buyer = figure.takenBy === 'other' && !sayOnce ? figure.buyer : null;
         return (
           <li key={figure.number} className={note && note !== 'Yours' ? 'is-gone' : undefined}>
             <Mark figure={figure} />
             <span className="figure-name">{figureName(figure)}</span>
             {figure.best && figure.outcome !== 'skip' && !note && <Studs level={figure.best.confidence} />}
             {note ? <span className="figure-note">{note}</span> : figure.price !== null && <span className="figure-price num">{figure.price}</span>}
+            {buyer && (
+              <span className="figure-buyer">
+                <span className="sr-only">Taken by </span>
+                <BuyerTag buyer={buyer} />
+              </span>
+            )}
           </li>
         );
       })}
@@ -224,8 +244,18 @@ function restStanding(item: ItemView): string {
   if (item.claim?.kind === 'failed') return 'Your reply may not have been posted. Check the group.';
   if (item.claim?.kind === 'refused') return item.note ?? 'Nothing was sent.';
   if (item.availability === 'claimed-by-me') return item.part ? 'Nothing else is left in this photo.' : 'You claimed it from another device.';
-  if (item.missed) return item.figures.length > 1 && item.availability === 'open' ? 'Missed. The ones you wanted went to another buyer.' : 'Missed. Another buyer claimed it first.';
-  if (item.availability === 'claimed-by-other') return 'Someone else claimed it.';
+  if (item.missed) {
+    if (item.figures.length > 1 && item.availability === 'open') {
+      const taker = oneBuyer(item.figures.filter((figure) => figure.outcome === 'match' && !figure.crossedOut));
+      return taker ? `Missed. The ones you wanted went to ${buyerName(taker)}.` : 'Missed. The ones you wanted went to another buyer.';
+    }
+    const taker = takerOf(item);
+    return taker ? `Missed. ${buyerName(taker)} claimed it first.` : 'Missed. Another buyer claimed it first.';
+  }
+  if (item.availability === 'claimed-by-other') {
+    const taker = takerOf(item);
+    return taker ? `${buyerName(taker)} claimed it.` : 'Someone else claimed it.';
+  }
   if (item.availability === 'removed') return 'The seller removed it.';
   if (item.availability === 'not-for-sale') return 'Not for sale. Nothing was asked and nothing can be sent.';
   if (item.promptState === 'open') return item.part ? 'Waiting for your answer about the rest.' : 'Waiting for your answer.';

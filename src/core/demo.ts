@@ -357,6 +357,9 @@ export function teachDemo(
   }
 }
 
+/** The other buyer in a practice sale, as WhatsApp would name them: not saved on the phone, so the name they set themselves. */
+export const DEMO_BUYER = { name: 'Dev Malhotra', phone: '12025550147' };
+
 /**
  * One practice sale: a lot in each demo group. Another buyer takes one whole
  * item and one numbered figure out of a photo of three, and the seller removes
@@ -392,12 +395,12 @@ export function demoScenario(run: number, groups: GroupInfo[] = DEMO_GROUPS): Sc
     post(8000, market, 'seller-okoro', 'joker'),
     post(9000, bazaar, 'seller-mina', 'squall'),
     post(9500, market, 'seller-okoro', 'jackfrost'),
-    { atMs: 10000, type: 'reply', groupId: bazaar.id, senderId: 'buyer-dev', quotes: id('sephiroth'), text: 'Sold' },
+    { atMs: 10000, type: 'reply', groupId: bazaar.id, senderId: 'buyer-dev', quotes: id('sephiroth'), text: 'Sold', who: DEMO_BUYER },
     post(10500, bazaar, 'seller-mina', 'astronaut'),
     post(11500, bazaar, 'seller-mina', 'trio'),
     post(12500, market, 'seller-okoro', 'set5'),
     { atMs: 13000, type: 'revoked', groupId: bazaar.id, messageId: id('astronaut') },
     post(14000, market, 'seller-okoro', 'crossed'),
-    { atMs: 17000, type: 'reply', groupId: bazaar.id, senderId: 'buyer-dev', quotes: id('trio'), text: 'Sold 2' },
+    { atMs: 17000, type: 'reply', groupId: bazaar.id, senderId: 'buyer-dev', quotes: id('trio'), text: 'Sold 2', who: DEMO_BUYER },
   ];
 }

@@ -9,6 +9,8 @@ import { lotsOf } from '../../shared/lots.ts';
 import { dayTime } from '../../shared/when.ts';
 import {
   Avatar,
+  buyerName,
+  BuyerTag,
   ClaimBox,
   confidenceWord,
   FigureList,
@@ -22,6 +24,7 @@ import {
   standing,
   Strip,
   Studs,
+  takerOf,
   Why,
 } from '../components.tsx';
 import { dibs } from '../state.ts';
@@ -37,6 +40,8 @@ function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean;
   const several = item.figures.length > 1;
   const marked = item.figures.filter((figure) => figure.outcome !== 'skip');
   const itself = repliedByItself(item);
+  // Another buyer took the whole photo, and WhatsApp said who.
+  const taker = takerOf(item);
   const classes = ['tile', flag?.kind === 'asking' && 'is-asking', gone && 'is-gone', !isWanted(item) && 'is-quiet'].filter(Boolean).join(' ');
   return (
     <button type="button" className={classes} aria-pressed={selected} onClick={onSelect} data-status={item.status}>
@@ -51,7 +56,9 @@ function Tile({ item, selected, onSelect }: { item: ItemView; selected: boolean;
       </Photo>
       <span className={item.status === 'checking' ? 'tile-name looking' : 'tile-name'}>{itemName(item)}</span>
       <span className="tile-sub">
-        {several && isWanted(item) ? (
+        {taker ? (
+          <span className="clip">Taken by {buyerName(taker)}</span>
+        ) : several && isWanted(item) ? (
           <>
             {marked.map((figure) => (
               <Mark key={figure.number} figure={figure} />
@@ -195,6 +202,7 @@ function Detail({ item, account, profile, onCollect }: { item: ItemView; account
   const practice = account.settings.mode !== 'live';
   const prompt = account.feed.prompts.find((candidate) => candidate.itemId === item.id);
   const several = item.figures.length > 1;
+  const taker = takerOf(item);
   // Any photo still up for grabs can be replied to: one you skipped, one that timed out, one Dibs never asked about.
   const answered = item.claim !== null && item.claim.kind !== 'refused';
   const canReply = !prompt && account.listening && item.availability === 'open' && item.status !== 'checking' && !answered;
@@ -214,6 +222,14 @@ function Detail({ item, account, profile, onCollect }: { item: ItemView; account
           <dt>Where it stands</dt>
           <dd>{itemStanding(item)}</dd>
         </div>
+        {taker && (
+          <div>
+            <dt>Taken by</dt>
+            <dd>
+              <BuyerTag buyer={taker} />
+            </dd>
+          </div>
+        )}
         {/* Left out when "Where it stands" already says the same thing. */}
         {item.why && item.why !== itemStanding(item) && (
           <div>

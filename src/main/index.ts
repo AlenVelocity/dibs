@@ -474,6 +474,8 @@ async function openSession(account: AccountInfo, listening: boolean): Promise<vo
             savePeopleSoon(opened);
           },
           hasContacts: () => opened.people.contacts.length > 0,
+          // Who took a figure is shown by the name they are saved under here, as WhatsApp itself does.
+          nameOf: (phone) => shared.friends.find((friend) => friend.phone === phone)?.name ?? opened.people.contacts.find((person) => person.phone === phone)?.name ?? null,
         });
     const transport: Transport = mock ?? whatsapp!;
     const { provider, classifier } = mock ? practice() : realVision();
@@ -711,18 +713,20 @@ function tell(title: string, body: string): void {
  * because its Send would be refused by the same limit.
  */
 function tellBudgetClaim(accountId: string, item: ItemView, outcome: ClaimOutcome, cost: { amount: number; today: number; limit: number | null }): void {
-  const about = `${itemName(item)}, ${money(cost.amount)}. ${item.groupName}.`;
+  // The price is in the title, which is the part of a notification that is read.
+  const price = money(cost.amount);
+  const about = `${itemName(item)}. ${item.groupName}.`;
   if (outcome.kind === 'refused') {
     const today = localDay(Date.now());
     if (outcome.reason !== 'daily-limit' || toldClaimLimit.get(accountId) === today) return;
     toldClaimLimit.set(accountId, today);
-    return tell('Dibs did not reply', `${about} Today’s claim limit is reached.`);
+    return tell(`Dibs did not reply for ${price}`, `${about} Today’s claim limit is reached.`);
   }
   if (outcome.kind === 'sent') {
-    return tell(`Dibs replied “${outcome.text}”`, cost.limit === null ? about : `${about} ${money(cost.today)} of ${money(cost.limit)} today.`);
+    return tell(`Dibs replied “${outcome.text}” for ${price}`, cost.limit === null ? about : `${about} ${money(cost.today)} of ${money(cost.limit)} today.`);
   }
-  if (outcome.kind === 'practice') return tell(`Practice: Dibs would have replied “${outcome.text}”`, about);
-  tell('Dibs tried to reply and may not have', `${about} Check the group. Dibs has stopped replying by itself.`);
+  if (outcome.kind === 'practice') return tell(`Practice: Dibs would have replied “${outcome.text}” for ${price}`, about);
+  tell(`Dibs tried to reply for ${price} and may not have`, `${about} Check the group. Dibs has stopped replying by itself.`);
 }
 
 /** Stops reading the account's groups and closes anything it was asking. The feed stays. */

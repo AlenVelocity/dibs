@@ -1,4 +1,5 @@
-import type { FigureView, ItemView, Sale } from '../core/types.ts';
+import { shownPhone } from '../core/people.ts';
+import type { Buyer, FigureView, ItemView, Sale } from '../core/types.ts';
 
 /** What to call one figure: the character if known, else what it looks like. */
 export function figureName(figure: FigureView): string {
@@ -22,6 +23,30 @@ export function itemName(item: ItemView): string {
   if (item.best) return item.best.character ?? item.best.interestName;
   if (item.figures.length > 1) return `${item.figures.length} figures`;
   return item.identified && item.identified !== 'unclear' ? item.identified : 'Unrecognised figure';
+}
+
+/** What to call a buyer in a sentence: their name, else their number. */
+export const buyerName = (buyer: Buyer): string => buyer.name ?? (buyer.phone ? shownPhone(buyer.phone) : 'Someone');
+
+const sameBuyer = (a: Buyer, b: Buyer): boolean => (a.phone && b.phone ? a.phone === b.phone : a.name === b.name);
+
+/**
+ * The one other buyer a whole photo went to, when WhatsApp said who: whoever
+ * claimed it outright, or the one person who took every figure in it that was
+ * not crossed out. Null while anything in it is still up, or some of it is yours.
+ */
+export function takerOf(item: ItemView): Buyer | null {
+  if (item.buyer) return item.buyer;
+  const left = item.figures.filter((figure) => !figure.crossedOut);
+  if (left.length === 0 || left.some((figure) => figure.takenBy !== 'other')) return null;
+  return oneBuyer(left);
+}
+
+/** The buyer of these figures, if every one of them went to the same person and WhatsApp said who. */
+export function oneBuyer(figures: FigureView[]): Buyer | null {
+  const first = figures[0]?.buyer;
+  if (!first || figures.some((figure) => !figure.buyer || !sameBuyer(figure.buyer, first))) return null;
+  return first;
 }
 
 /** The price as the seller typed it, tidied: "450", "550/220/650" or "2000 for all". */

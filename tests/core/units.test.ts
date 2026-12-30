@@ -426,7 +426,7 @@ describe('reading captions and claims', () => {
 
   it('suggests the claim word, with numbers only when figures sell separately', () => {
     const figure = (number: number, outcome: FigureView['outcome'], extra: Partial<FigureView> = {}): FigureView => ({
-      number, outcome, crossedOut: false, takenBy: null, identified: 'x', best: null, price: null, rule: null, ...extra,
+      number, outcome, crossedOut: false, takenBy: null, buyer: null, identified: 'x', best: null, price: null, rule: null, ...extra,
     });
     const trio = [figure(1, 'match'), figure(2, 'match'), figure(3, 'skip')];
     expect(suggestClaim([figure(1, 'match')], parseSale('450', 1), 'Sold')).toBe('Sold');
@@ -447,11 +447,11 @@ describe('budgets', () => {
   };
   const best = (interestId: string, character: string | null, confidence: Confidence) => ({ interestId, interestName: interestId === 'ff7' ? 'Final Fantasy VII' : interestId, character, confidence, reason: 'test' });
   const figure = (number: number, character: string | null, confidence: Confidence, price: number | null = null, extra: Partial<FigureView> = {}): FigureView => ({
-    number, outcome: 'match', crossedOut: false, takenBy: null, identified: 'x', best: best('ff7', character, confidence), price, rule: null, ...extra,
+    number, outcome: 'match', crossedOut: false, takenBy: null, buyer: null, identified: 'x', best: best('ff7', character, confidence), price, rule: null, ...extra,
   });
   const photo = (caption: string, figures: FigureView[], extra: Partial<ItemView> = {}): ItemView => ({
     id: 'g|m', ref: { groupId: 'g', messageId: 'm', senderId: 's' }, groupName: 'G', lotId: 'l', timestamp: 0, imageId: 'i', status: 'match', identified: null,
-    figures, numbered: figures.length > 1, sale: parseSale(caption, figures.length), best: null, note: null, why: null, part: null, availability: 'open', missed: false,
+    figures, numbered: figures.length > 1, sale: parseSale(caption, figures.length), best: null, note: null, why: null, part: null, availability: 'open', buyer: null, missed: false,
     promptState: null, claim: null, forwards: [], earlier: false, ...extra,
   });
   const room = { room: 5000 };

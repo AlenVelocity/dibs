@@ -142,3 +142,25 @@ describe('a feed kept by an earlier build', () => {
     expect(kept(h)[0]).toMatchObject({ sale: { itemNo: 457, total: 250, sure: true }, claim: { kind: 'practice', by: 'budget' } });
   });
 });
+
+describe('who took it, between launches', () => {
+  it('is kept, and a feed from before it was known opens with nobody named', async () => {
+    const h = harness({ mode: 'practice' });
+    await h.post('sephiroth');
+    await h.post('cloud');
+    const dev = { name: 'Dev Malhotra', phone: '12025550147' };
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-sephiroth', text: 'Sold', who: dev }, h.images);
+    const file = kept(h);
+    expect(file.find((item) => item.ref.messageId === 'm-sephiroth')).toMatchObject({ buyer: dev, figures: [{ takenBy: 'other', buyer: dev }] });
+
+    // Written by alpha.8: no buyer anywhere. A buyer that no longer reads right is dropped, and the photo kept.
+    const strip = ({ buyer: _buyer, ...item }: ItemView) => ({ ...item, figures: item.figures.map(({ buyer: _b, ...figure }) => figure) });
+    const [sephiroth, cloud] = [file.find((item) => item.ref.messageId === 'm-sephiroth')!, file.find((item) => item.ref.messageId === 'm-cloud')!];
+    const read = readFeed({ version: 1, items: [strip(sephiroth), { ...cloud, buyer: { name: 'x'.repeat(200), phone: 'nope' } }] });
+    expect(read.map((item) => [item.ref.messageId, item.buyer])).toEqual([
+      ['m-sephiroth', null],
+      ['m-cloud', null],
+    ]);
+    expect(read[0]!.figures[0]!.buyer).toBeNull();
+  });
+});

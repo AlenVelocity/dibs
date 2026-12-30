@@ -28,6 +28,17 @@ export interface GroupInfo {
 
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed';
 
+/**
+ * Who claimed something in a group: the name WhatsApp shows for them and their
+ * number. Either can be missing. When neither is known there is no Buyer.
+ */
+export interface Buyer {
+  /** The name they are saved under on the phone, else the name they set on WhatsApp. */
+  name: string | null;
+  /** Digits only, country code first. */
+  phone: string | null;
+}
+
 /** What a transport reports. Times are milliseconds since the epoch. */
 export type TransportEvent =
   | {
@@ -48,6 +59,8 @@ export type TransportEvent =
       quotedMessageId: string | null;
       text: string;
       timestamp: number;
+      /** Who sent it, as far as WhatsApp says. Only looked up for someone else's reply to a message. */
+      who?: Buyer;
     }
   | { type: 'revoked'; groupId: string; messageId: string }
   | { type: 'edited'; groupId: string; messageId: string; caption: string }
@@ -100,6 +113,8 @@ export interface FigureView {
   crossedOut: boolean;
   /** Claimed after posting, and by whom. */
   takenBy: 'other' | 'me' | null;
+  /** The other buyer who took it, when WhatsApp said who. */
+  buyer: Buyer | null;
   identified: string;
   outcome: 'match' | 'maybe' | 'skip';
   best: BestMatch | null;
@@ -216,6 +231,11 @@ export interface ItemView {
   /** Set when Dibs replied by itself for some of the figures and asked about the rest. */
   part: PartReply | null;
   availability: Availability;
+  /**
+   * The other buyer who claimed the whole photo, when WhatsApp said who. A
+   * figure taken by its number out of a photo of several keeps its own.
+   */
+  buyer: Buyer | null;
   /** Something wanted here went to another buyer before you answered. */
   missed: boolean;
   promptState: PromptState | null;

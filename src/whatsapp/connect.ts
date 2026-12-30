@@ -111,6 +111,7 @@ export async function openSocket(authDir: string): Promise<WaSocket> {
     listGroups: async () =>
       Object.values(await socket.groupFetchAllParticipating()).map((group) => ({ id: group.id, name: group.subject, closed: closedTo(group, socket.user) })),
     groupClosed: async (groupId) => closedTo(await socket.groupMetadata(groupId), socket.user),
+    phoneFor: (lid) => socket.signalRepository.lidMapping.getPNForLID(lid),
     download: (message) => downloadMediaMessage(message, 'buffer', {}, { logger: log, reuploadRequest: socket.updateMediaMessage }),
     sendQuoted: async (groupId, text, quoted) => (await socket.sendMessage(groupId, { text }, { quoted }))?.key.id ?? null,
     findUser: async (phone) => (await socket.onWhatsApp(phone))?.find((found) => found.exists)?.jid ?? null,

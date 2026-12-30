@@ -196,6 +196,33 @@ describe('claiming', () => {
     expect(h.transport.sent).toHaveLength(0);
   });
 
+  it('keeps who claimed it first: their name and number, and nobody else who replied after', async () => {
+    const h = harness();
+    await h.post('sephiroth');
+    const dev = { name: 'Dev Malhotra', phone: '12025550147' };
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-sephiroth', text: 'Sold', who: dev }, h.images);
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-2', quotes: 'm-sephiroth', text: 'Sold', who: { name: 'Late', phone: '12025550148' } }, h.images);
+
+    expect(h.item('sephiroth')).toMatchObject({ availability: 'claimed-by-other', buyer: dev, note: 'Dev Malhotra claimed it first.' });
+    expect(h.item('sephiroth').figures.map((figure) => figure.buyer)).toEqual([dev]);
+    expect(h.audit.all().at(-1)).toMatchObject({ type: 'prompt-withdrawn', detail: 'Dev Malhotra claimed it first.' });
+  });
+
+  it('keeps no buyer for your own claim, the seller marking it sold, or a sender WhatsApp did not name', async () => {
+    const h = harness();
+    await h.post('cloud');
+    await h.post('pikachu');
+    await h.post('sephiroth');
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'me', fromMe: true, quotes: 'm-cloud', text: 'Sold', who: { name: 'Me', phone: '12025550100' } }, h.images);
+    h.transport.step({ atMs: 0, type: 'edited', groupId: BAZAAR, messageId: 'm-pikachu', caption: 'SOLD' }, h.images);
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-x', quotes: 'm-sephiroth', text: 'Sold', who: { name: '  ', phone: 'not-a-number' } }, h.images);
+
+    expect(h.item('cloud')).toMatchObject({ availability: 'claimed-by-me', buyer: null });
+    expect(h.item('cloud').figures[0]!.buyer).toBeNull();
+    expect(h.item('pikachu')).toMatchObject({ availability: 'claimed-by-other', buyer: null });
+    expect(h.item('sephiroth')).toMatchObject({ availability: 'claimed-by-other', buyer: null, note: 'Someone else claimed it first.' });
+  });
+
   it('does not prompt for an item that was claimed while its photo was being checked', async () => {
     const h = harness();
     h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-cloud', senderId: 'seller-mina', image: 'cloud' }, h.images);
@@ -398,6 +425,33 @@ describe('photos with several figures', () => {
 
     reply(h, 'trio', 'sold 3');
     expect(h.item('trio').availability).toBe('claimed-by-other');
+  });
+
+  it('keeps who took each number, including one claimed while the photo was being checked', async () => {
+    const h = harness();
+    const dev = { name: 'Dev Malhotra', phone: '12025550147' };
+    const noor = { name: null, phone: '919812345678' };
+    h.transport.step({ atMs: 0, type: 'item', groupId: BAZAAR, messageId: 'm-trio', senderId: 'seller-mina', image: 'trio', caption: '550/220/650' }, h.images);
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-trio', text: 'Sold 1', who: dev }, h.images);
+    await h.dibs.engine.settled();
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-noor', quotes: 'm-trio', text: 'sold 3', who: noor }, h.images);
+
+    expect(h.item('trio').figures.map((figure) => [figure.takenBy, figure.buyer])).toEqual([
+      ['other', dev],
+      [null, null],
+      ['other', noor],
+    ]);
+    // Nobody took the whole photo.
+    expect(h.item('trio').buyer).toBeNull();
+  });
+
+  it('gives every figure in a set the buyer of the set', async () => {
+    const h = harness();
+    const dev = { name: 'Dev Malhotra', phone: '12025550147' };
+    await h.post('set5', { caption: '2000 for all' });
+    h.transport.step({ atMs: 0, type: 'reply', groupId: BAZAAR, senderId: 'buyer-dev', quotes: 'm-set5', text: 'Sold', who: dev }, h.images);
+    expect(h.item('set5').buyer).toEqual(dev);
+    expect(h.item('set5').figures.every((figure) => figure.takenBy === 'other' && figure.buyer?.phone === dev.phone)).toBe(true);
   });
 
   it('treats a set as one item: a claim for it takes everything', async () => {

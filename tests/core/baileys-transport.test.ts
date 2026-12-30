@@ -95,12 +95,20 @@ function fakeSocket(bytes: (message: WAMessage) => Promise<Uint8Array> = async (
       return `forward-${calls.forwarded.length}`;
     },
     syncContacts: async (all) => void calls.contactSyncs.push(all),
+    // This device knows the number behind 33333@lid and no other hidden id.
+    phoneFor: async (lid) => (lid === '33333@lid' ? '919811122233:0@s.whatsapp.net' : null),
   };
   return { socket, fire, calls, groups };
 }
 
 async function connected(
-  options: { sending?: boolean | (() => boolean); bytes?: (message: WAMessage) => Promise<Uint8Array>; watched?: string[]; contacts?: Person[] | null } = {},
+  options: {
+    sending?: boolean | (() => boolean);
+    bytes?: (message: WAMessage) => Promise<Uint8Array>;
+    watched?: string[];
+    contacts?: Person[] | null;
+    nameOf?: (phone: string) => string | null;
+  } = {},
 ) {
   const fake = fakeSocket(options.bytes);
   const watched = new Set(options.watched ?? [SALE]);
@@ -113,6 +121,7 @@ async function connected(
     now: () => NOW,
     onGroups: (groups) => void (seen.groups = groups),
     onLoggedOut: () => void (seen.loggedOut += 1),
+    ...(options.nameOf ? { nameOf: options.nameOf } : {}),
     // Passing null leaves the address book alone, as a transport does when nobody asks for it.
     ...(options.contacts === null
       ? {}
@@ -218,6 +227,37 @@ describe('reading a WhatsApp group', () => {
       { senderId: BUYER, fromMe: false, quotedMessageId: 'A1', text: 'Sold', groupId: SALE },
       { quotedMessageId: null, text: 'hello all' },
       { fromMe: true, quotedMessageId: 'A1' },
+    ]);
+  });
+
+  it('says who sent a claim: the saved name or their own, and the number from either address or this device', async () => {
+    const wa = await connected({ nameOf: (phone) => (phone === '919800000009' ? 'Priya from Bidheaven' : null) });
+    wa.upsert([photo('A1', { caption: '650' })]);
+    const from = (id: string, key: Partial<WAMessage['key']> & { participantAlt?: string }, pushName?: string): WAMessage => ({
+      ...reply(id, 'A1', 'Sold'),
+      key: { remoteJid: SALE, id, fromMe: false, ...key },
+      ...(pushName ? { pushName } : {}),
+    });
+    wa.upsert([
+      // A hidden id with the phone address beside it, and a name they set themselves.
+      from('R1', { participant: '44444@lid', participantAlt: '919800000008@s.whatsapp.net' }, 'Dev'),
+      // Saved on the phone: that name wins over theirs.
+      from('R2', { participant: '919800000009@s.whatsapp.net' }, '~ priya'),
+      // Only the hidden id, which this device can turn into a number.
+      from('R3', { participant: '33333@lid' }, 'Noor'),
+      // Only a hidden id nobody can read, and no name: nothing is known.
+      from('R4', { participant: '55555@lid' }),
+    ]);
+    // Chatter that quotes nothing, and your own replies, are not looked up.
+    wa.upsert([reply('R5', null, 'hello all'), reply('R6', 'A1', 'Sold', true)]);
+    await wa.transport.settled();
+    expect(ofType(wa.events, 'reply').map((event) => event.who ?? null)).toEqual([
+      { name: 'Dev', phone: '919800000008' },
+      { name: 'Priya from Bidheaven', phone: '919800000009' },
+      { name: 'Noor', phone: '919811122233' },
+      null,
+      null,
+      null,
     ]);
   });
 

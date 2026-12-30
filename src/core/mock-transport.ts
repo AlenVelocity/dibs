@@ -1,5 +1,5 @@
 import { NotSentError, type Transport } from './transport.ts';
-import { refKey, type GroupInfo, type ItemImage, type MessageRef, type TransportEvent } from './types.ts';
+import { refKey, type Buyer, type GroupInfo, type ItemImage, type MessageRef, type TransportEvent } from './types.ts';
 
 /** One step of a recorded or made-up sale, timed from the start of the replay. */
 export type ScenarioStep = { atMs: number } & (
@@ -16,7 +16,7 @@ export type ScenarioStep = { atMs: number } & (
       /** False to simulate a message that arrived unreadable. Defaults to true. */
       quotable?: boolean;
     }
-  | { type: 'reply'; groupId: string; senderId: string; quotes: string | null; text: string; fromMe?: boolean }
+  | { type: 'reply'; groupId: string; senderId: string; quotes: string | null; text: string; fromMe?: boolean; who?: Buyer }
   | { type: 'revoked'; groupId: string; messageId: string }
   | { type: 'edited'; groupId: string; messageId: string; caption: string }
 );
@@ -162,6 +162,7 @@ export class MockTransport implements Transport {
           quotedMessageId: step.quotes,
           text: step.text,
           timestamp,
+          ...(step.who ? { who: { ...step.who } } : {}),
         });
         return;
       case 'revoked':
